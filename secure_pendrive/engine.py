@@ -8,13 +8,16 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import unicodedata
+from functools import wraps
 from pathlib import Path, PurePosixPath
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives import hashes
+from filelock import FileLock, Timeout
 
 FORMAT = 1
 CHUNK = 4 * 1024 * 1024
@@ -27,6 +30,17 @@ LABEL = b"SPV1-prototype\0"
 
 class ContainerError(Exception):
     pass
+
+
+def _writer(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        try:
+            with FileLock(str(self.root / ".writer.lock"), timeout=10):
+                return method(self, *args, **kwargs)
+        except Timeout as exc:
+            raise ContainerError("Container is busy") from exc
+    return wrapped
 
 
 def _logical_path(value: str) -> str:
@@ -196,6 +210,7 @@ class Container:
         if parent != "." and parent not in manifest.get("folders", []):
             raise ContainerError("Parent folder does not exist")
 
+    @_writer
     def create_folder(self, path: str) -> None:
         path = _logical_path(path)
         manifest = self._manifest()
@@ -206,6 +221,7 @@ class Container:
         manifest["generation"] += 1
         self._commit(manifest)
 
+    @_writer
     def rename_file(self, old: str, new: str) -> None:
         old, new = _logical_path(old), _logical_path(new)
         manifest = self._manifest()
@@ -218,6 +234,7 @@ class Container:
         manifest["generation"] += 1
         self._commit(manifest)
 
+    @_writer
     def move_to_trash(self, path: str) -> str:
         path = _logical_path(path)
         manifest = self._manifest()
@@ -229,6 +246,7 @@ class Container:
         self._commit(manifest)
         return item_id
 
+    @_writer
     def restore_from_trash(self, item_id: str) -> str:
         manifest = self._manifest()
         try:
@@ -252,6 +270,7 @@ class Container:
         except KeyError as exc:
             raise ContainerError("File does not exist") from exc
 
+    @_writer
     def restore_version(self, path: str, history_index: int) -> None:
         path = _logical_path(path)
         if history_index < 0:
@@ -267,6 +286,7 @@ class Container:
         manifest["generation"] += 1
         self._commit(manifest)
 
+    @_writer
     def import_file(self, source: str | Path, name: str | None = None) -> None:
         source = Path(source)
         name = _logical_path(name or source.name)
@@ -339,26 +359,103 @@ class Container:
         except Exception as exc:
             raise ContainerError("File missing or damaged") from exc
 
+    def _verify_entry(self, entry: dict) -> None:
+        try:
+            version, size = bytes.fromhex(entry["version"]), entry["size"]
+            if len(version) != 16 or not isinstance(size, int) or size < 0:
+                raise ValueError()
+            fek = _open(self.mek, self.cid, "fek", entry["fek"], version)
+            count = max(1, (size + CHUNK - 1) // CHUNK)
+            if len(entry["chunks"]) != count:
+                raise ValueError()
+            total = 0
+            for i, chunk_name in enumerate(entry["chunks"]):
+                if chunk_name != version.hex() + f"-{i:016x}.bin":
+                    raise ValueError()
+                expected = min(CHUNK, size - total)
+                aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + expected.to_bytes(4, "big")
+                key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
+                plain = AESGCM(key).decrypt(ZERO_NONCE, (self.root / "chunks" / chunk_name).read_bytes(), aad)
+                if len(plain) != expected:
+                    raise ValueError()
+                total += len(plain)
+            if total != size:
+                raise ValueError()
+        except Exception as exc:
+            raise ContainerError("Stored file is damaged") from exc
+
+    def verify(self) -> None:
+        manifest = self._manifest()
+        entries = list(manifest["files"].values())
+        entries.extend(item["file"] for item in manifest.get("trash", {}).values())
+        for item in entries:
+            self._verify_entry(item["current"])
+            for version in item.get("history", []):
+                self._verify_entry(version)
+
+    @_writer
+    def create_backup(self, destination: str | Path) -> None:
+        destination = Path(destination).resolve()
+        root = self.root.resolve()
+        if destination == root or root in destination.parents or destination in root.parents:
+            raise ContainerError("Backup must be outside the container")
+        if destination.exists():
+            raise ContainerError("Backup destination already exists")
+        self.verify()
+        staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
+        try:
+            shutil.copytree(root, staging)
+            for path in staging.rglob("*"):
+                if path.is_file():
+                    with path.open("rb+") as stream:
+                        os.fsync(stream.fileno())
+            Container(staging, self.cid, self.mek, self.header).verify()
+            os.replace(staging, destination)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+
+    @staticmethod
+    def restore_backup(backup: str | Path, destination: str | Path, password: str, recovery: str) -> None:
+        backup, destination = Path(backup).resolve(), Path(destination).resolve()
+        if destination.exists() or backup == destination or backup in destination.parents or destination in backup.parents:
+            raise ContainerError("Restore destination must be a new separate directory")
+        password_view = Container.unlock(backup, password=password)
+        recovery_view = Container.unlock(backup, recovery=recovery)
+        if not hmac.compare_digest(password_view.mek, recovery_view.mek):
+            raise ContainerError("Credentials do not match this backup")
+        password_view.verify()
+        staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
+        try:
+            shutil.copytree(backup, staging)
+            Container.unlock(staging, password=password).verify()
+            os.replace(staging, destination)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+
+    @_writer
     def change_password(self, current: str, new: str) -> None:
         verified = Container.unlock(self.root, password=current)
         if not hmac.compare_digest(verified.mek, self.mek):
             raise ContainerError("Wrong current password")
         salt = secrets.token_bytes(16)
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
-        header = dict(self.header)
+        header = dict(verified.header)
         header["kdf"] = params
         header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params))
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
 
+    @_writer
     def regenerate_recovery(self, current_password: str) -> str:
         verified = Container.unlock(self.root, password=current_password)
         if not hmac.compare_digest(verified.mek, self.mek):
             raise ContainerError("Wrong current password")
-        if self.header["recovery_regenerations"] >= 3:
+        if verified.header["recovery_regenerations"] >= 3:
             raise ContainerError("Recovery regeneration limit reached")
         secret = secrets.token_bytes(32)
-        header = dict(self.header)
+        header = dict(verified.header)
         header["recovery"] = _seal(secret, self.cid, "recovery", self.mek)
         header["recovery_regenerations"] += 1
         _atomic(self.root / "header.json", _encode(header))

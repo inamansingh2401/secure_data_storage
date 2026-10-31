@@ -11,7 +11,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Secure Pendrive experimental container; do not use for valuable data")
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery",
-                    "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version"):
+                    "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version",
+                    "verify", "backup", "restore-backup"):
         p = sub.add_parser(command)
         p.add_argument("container")
         if command == "import":
@@ -30,6 +31,8 @@ def main(argv=None):
         if command == "restore-version":
             p.add_argument("path")
             p.add_argument("history_index", type=int)
+        if command in ("backup", "restore-backup"):
+            p.add_argument("destination")
     args = parser.parse_args(argv)
     try:
         password = getpass.getpass("Password: ")
@@ -40,6 +43,10 @@ def main(argv=None):
             _, recovery = Container.create(args.container, password)
             print("Recovery key (save it securely; it will not be shown again):")
             print(recovery)
+            return 0
+        if args.command == "restore-backup":
+            recovery = getpass.getpass("Recovery key: ")
+            Container.restore_backup(args.container, args.destination, password, recovery)
             return 0
         container = Container.unlock(args.container, password=password)
         if args.command == "list":
@@ -76,6 +83,11 @@ def main(argv=None):
             print(container.version_count(args.path))
         elif args.command == "restore-version":
             container.restore_version(args.path, args.history_index)
+        elif args.command == "verify":
+            container.verify()
+            print("Current committed files and versions verified")
+        elif args.command == "backup":
+            container.create_backup(args.destination)
         return 0
     except ContainerError as exc:
         print(f"Error: {exc}", file=sys.stderr)

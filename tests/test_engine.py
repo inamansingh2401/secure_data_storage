@@ -153,3 +153,67 @@ def test_restore_old_version(tmp_path):
     assert out.read_bytes() == b"first"
     with pytest.raises(ContainerError):
         vault.restore_version("item", -1)
+
+
+def test_two_open_sessions_keep_sequential_changes(tmp_path):
+    first, _ = Container.create(tmp_path / "vault", PASSWORD)
+    second = Container.unlock(first.root, password=PASSWORD)
+    first.create_folder("one")
+    second.create_folder("two")
+    assert Container.unlock(first.root, password=PASSWORD).list_folders() == ["one", "two"]
+
+
+def test_backup_restore_requires_both_credentials_and_verifies_data(tmp_path):
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "input"
+    source.write_bytes(os.urandom(10000))
+    vault.import_file(source, "item")
+    backup = tmp_path / "backup"
+    vault.create_backup(backup)
+    with pytest.raises(ContainerError):
+        Container.restore_backup(backup, tmp_path / "wrong", PASSWORD, "bad")
+    restored_path = tmp_path / "restored"
+    Container.restore_backup(backup, restored_path, PASSWORD, recovery)
+    restored = Container.unlock(restored_path, password=PASSWORD)
+    output = tmp_path / "output"
+    restored.read_file("item", output)
+    assert output.read_bytes() == source.read_bytes()
+
+
+def test_corrupt_backup_cannot_restore(tmp_path):
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "input"
+    source.write_bytes(b"data")
+    vault.import_file(source, "item")
+    backup = tmp_path / "backup"
+    vault.create_backup(backup)
+    chunk = next((backup / "chunks").glob("*.bin"))
+    chunk.write_bytes(b"corrupt")
+    with pytest.raises(ContainerError):
+        Container.restore_backup(backup, tmp_path / "restored", PASSWORD, recovery)
+    assert not (tmp_path / "restored").exists()
+
+
+def test_interrupted_commit_keeps_last_valid_file(tmp_path, monkeypatch):
+    from secure_pendrive import engine
+
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "input"
+    source.write_bytes(b"committed")
+    vault.import_file(source, "item")
+    source.write_bytes(b"interrupted")
+    real_atomic = engine._atomic
+
+    def fail_commit(path, data):
+        if path.name.startswith("slot"):
+            raise OSError("simulated removal before commit")
+        return real_atomic(path, data)
+
+    monkeypatch.setattr(engine, "_atomic", fail_commit)
+    with pytest.raises(OSError, match="simulated removal"):
+        vault.import_file(source, "item")
+    monkeypatch.setattr(engine, "_atomic", real_atomic)
+    reopened = Container.unlock(vault.root, password=PASSWORD)
+    output = tmp_path / "output"
+    reopened.read_file("item", output)
+    assert output.read_bytes() == b"committed"

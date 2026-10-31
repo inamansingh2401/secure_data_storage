@@ -3,13 +3,13 @@ SECURE PENDRIVE is a software-based secure storage solution designed to protect 
 
 ## Development status
 
-The current code is an **experimental command-line storage prototype**. It is not security-reviewed and must not be used for valuable data. The Windows app, trusted-device unlock, backup, lockout, and signed updates are planned but not implemented. Recycle Bin and version operations exist only in the prototype CLI.
+The current code is an **experimental storage prototype with a first desktop shell**. It is not security-reviewed and must not be used for valuable data. Trusted-device unlock, automatic USB removal handling, scheduled backups, lockout, signed updates, and the production installer are not implemented.
 
 Install with Python 3.11 or newer:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e . pytest
+.\.venv\Scripts\python.exe -m pip install -e ".[desktop,build]" pytest
 .\.venv\Scripts\python.exe -m pytest -q --basetemp .pytest-tmp
 ```
 
@@ -29,8 +29,13 @@ Prototype commands (each asks for the password without echoing it):
 .\.venv\Scripts\python.exe -m secure_pendrive.cli restore .\demo.spv ITEM_ID
 .\.venv\Scripts\python.exe -m secure_pendrive.cli versions .\demo.spv docs/example.txt
 .\.venv\Scripts\python.exe -m secure_pendrive.cli restore-version .\demo.spv docs/example.txt 0
+.\.venv\Scripts\python.exe -m secure_pendrive.cli verify .\demo.spv
+.\.venv\Scripts\python.exe -m secure_pendrive.cli backup .\demo.spv .\demo-backup
+.\.venv\Scripts\python.exe -m secure_pendrive.cli restore-backup .\demo-backup .\restored.spv
 ```
 
 Store the displayed recovery key somewhere safe. The prototype keeps encrypted data in the named directory. The export command requires password entry on each invocation. All commands are offline.
 
-The current storage format assumes one writer at a time. It has not yet been fault-tested on real removable media; a physical USB device is not needed for the tests above.
+The storage engine serializes writers with a local lock. Backup and restore currently use full encrypted snapshots. Backup rotation, scheduling, and interrupted-power testing remain future work. A physical USB device is not needed for the tests above.
+
+Launch the early desktop shell with `.\.venv\Scripts\python.exe -m secure_pendrive.desktop`. It supports setup, password unlock, file list, import, password-confirmed export, folder creation, Recycle Bin move, backup, manual lock, and a five-minute inactivity lock. The installer work is a **prototype build recipe**: run `scripts\build_windows.ps1` to create an executable, then `scripts\build_windows.ps1 -BuildInstaller` when Inno Setup is installed. Neither output is signed or suitable for release; the installer does not yet include the required service or credential-gated uninstall flow.

@@ -7,10 +7,15 @@ name = "secure-pendrive-prototype"
 version = "0.1.0"
 description = "Experimental encrypted container engine for Secure Pendrive V1"
 requires-python = ">=3.11"
-dependencies = ["cryptography>=44", "argon2-cffi>=23.1"]
+dependencies = ["cryptography>=44", "argon2-cffi>=23.1", "filelock>=3.16"]
+
+[project.optional-dependencies]
+desktop = ["PySide6>=6.8"]
+build = ["PyInstaller>=6.11"]
 
 [project.scripts]
 secure-pendrive = "secure_pendrive.cli:main"
+secure-pendrive-desktop = "secure_pendrive.desktop:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
