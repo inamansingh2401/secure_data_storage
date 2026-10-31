@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import shutil
+import time
 import unicodedata
 from functools import wraps
 from pathlib import Path, PurePosixPath
@@ -21,6 +22,8 @@ from filelock import FileLock, Timeout
 
 FORMAT = 1
 CHUNK = 4 * 1024 * 1024
+MAX_HEADER_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 ARGON_MEMORY_KIB = 65536
 ARGON_TIME = 3
 ARGON_LANES = 4
@@ -47,7 +50,7 @@ def _logical_path(value: str) -> str:
     if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
         raise ContainerError("Invalid container path")
     parts = value.split("/")
-    if any(part in ("", ".", "..") or any(unicodedata.category(c).startswith("C") for c in part) for part in parts):
+    if len(value) > 4096 or any(len(part) > 255 or part in ("", ".", "..") or any(unicodedata.category(c).startswith("C") for c in part) for part in parts):
         raise ContainerError("Invalid container path")
     return str(PurePosixPath(*parts))
 
@@ -62,6 +65,16 @@ def _un64(value: str) -> bytes:
 
 def _encode(obj: object) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _bounded_bytes(path: Path, limit: int) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ContainerError("Invalid container record")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ContainerError("Container record exceeds size limit")
+    return data
 
 
 def _derive(parent: bytes, container_id: bytes, role: bytes, identity: bytes) -> bytes:
@@ -101,9 +114,20 @@ def _atomic(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _replace_with_retry(source: Path, destination: Path) -> None:
+    for attempt in range(6):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.05 * (2 ** attempt))
 
 
 def _recovery_text(secret: bytes) -> str:
@@ -126,6 +150,15 @@ def _recovery_bytes(text: str) -> bytes:
     return secret
 
 
+def _counter_aad(header: dict) -> bytes:
+    if header.get("counter_auth") == 1:
+        count = header["recovery_regenerations"]
+        if not isinstance(count, int) or not 0 <= count <= 3:
+            raise ContainerError("Invalid recovery counter")
+        return _encode({"recovery_regenerations": count})
+    return b""
+
+
 class Container:
     def __init__(self, root: Path, cid: bytes, mek: bytes, header: dict):
         self.root, self.cid, self.mek, self.header = root, cid, mek, header
@@ -140,8 +173,9 @@ class Container:
         cid, mek, recovery, salt = (secrets.token_bytes(n) for n in (16, 32, 32, 16))
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = {"format": FORMAT, "container_id": cid.hex(), "kdf": params,
-                  "password": _seal(_password_key(password, salt), cid, "password", mek, _encode(params)),
-                  "recovery": _seal(recovery, cid, "recovery", mek), "recovery_regenerations": 0}
+                  "counter_auth": 1, "recovery_regenerations": 0}
+        header["password"] = _seal(_password_key(password, salt), cid, "password", mek, _encode(params) + _counter_aad(header))
+        header["recovery"] = _seal(recovery, cid, "recovery", mek, _counter_aad(header))
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
         obj._commit({"files": {}, "folders": [], "trash": {}, "generation": 0})
@@ -151,7 +185,7 @@ class Container:
     def unlock(cls, root: str | Path, *, password: str | None = None, recovery: str | None = None) -> "Container":
         root = Path(root)
         try:
-            header = json.loads((root / "header.json").read_bytes())
+            header = json.loads(_bounded_bytes(root / "header.json", MAX_HEADER_BYTES))
             if header["format"] != FORMAT or len(bytes.fromhex(header["container_id"])) != 16:
                 raise ValueError()
             cid = bytes.fromhex(header["container_id"])
@@ -161,9 +195,9 @@ class Container:
                 params = header["kdf"]
                 if (params["memory_kib"], params["time"], params["lanes"]) != (ARGON_MEMORY_KIB, ARGON_TIME, ARGON_LANES):
                     raise ContainerError("Unsupported KDF parameters")
-                mek = _open(_password_key(password, _un64(params["salt"])), cid, "password", header["password"], _encode(params))
+                mek = _open(_password_key(password, _un64(params["salt"])), cid, "password", header["password"], _encode(params) + _counter_aad(header))
             else:
-                mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"])
+                mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"], _counter_aad(header))
             if len(mek) != 32:
                 raise ValueError()
             obj = cls(root, cid, mek, header)
@@ -180,8 +214,10 @@ class Container:
             path = self.root / name
             if path.exists():
                 try:
-                    rec = json.loads(path.read_bytes())
+                    rec = json.loads(_bounded_bytes(path, MAX_MANIFEST_BYTES * 2))
                     plain = _open(self.mek, self.cid, "manifest", rec["envelope"])
+                    if len(plain) > MAX_MANIFEST_BYTES:
+                        continue
                     data = json.loads(plain)
                     if data["generation"] == rec["generation"] and isinstance(data["files"], dict):
                         slots.append(data)
@@ -192,11 +228,27 @@ class Container:
         return max(slots, key=lambda x: x["generation"])
 
     def _commit(self, manifest: dict) -> None:
-        rec = {"generation": manifest["generation"], "envelope": _seal(self.mek, self.cid, "manifest", _encode(manifest))}
+        plain = _encode(manifest)
+        if len(plain) > MAX_MANIFEST_BYTES:
+            raise ContainerError("Container index exceeds size limit")
+        rec = {"generation": manifest["generation"], "envelope": _seal(self.mek, self.cid, "manifest", plain)}
         _atomic(self.root / f"slot{manifest['generation'] % 2}.json", _encode(rec))
 
     def list_files(self) -> list[str]:
         return sorted(self._manifest()["files"])
+
+    def display_name(self) -> str:
+        return self._manifest().get("display_name", "User")
+
+    @_writer
+    def set_display_name(self, name: str) -> None:
+        name = name.strip()
+        if not name or len(name) > 80 or any(unicodedata.category(c).startswith("C") for c in name):
+            raise ContainerError("Enter a name of up to 80 visible characters")
+        manifest = self._manifest()
+        manifest["display_name"] = name
+        manifest["generation"] += 1
+        self._commit(manifest)
 
     def list_folders(self) -> list[str]:
         return sorted(self._manifest().get("folders", []))
@@ -338,9 +390,9 @@ class Container:
                     for i, chunk_name in enumerate(entry["chunks"]):
                         if chunk_name != version.hex() + f"-{i:016x}.bin":
                             raise ContainerError("Invalid chunk identity")
-                        cipher = (self.root / "chunks" / chunk_name).read_bytes()
-                        key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
                         expected = min(CHUNK, size - total)
+                        cipher = _bounded_bytes(self.root / "chunks" / chunk_name, expected + 16)
+                        key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
                         aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + expected.to_bytes(4, "big")
                         plain = AESGCM(key).decrypt(ZERO_NONCE, cipher, aad)
                         if len(plain) != expected:
@@ -351,7 +403,7 @@ class Container:
                     os.fsync(out.fileno())
                 if total != size:
                     raise ContainerError("Invalid file length")
-                os.replace(tmp, destination)
+                _replace_with_retry(tmp, destination)
             finally:
                 tmp.unlink(missing_ok=True)
         except ContainerError:
@@ -375,7 +427,7 @@ class Container:
                 expected = min(CHUNK, size - total)
                 aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + expected.to_bytes(4, "big")
                 key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
-                plain = AESGCM(key).decrypt(ZERO_NONCE, (self.root / "chunks" / chunk_name).read_bytes(), aad)
+                plain = AESGCM(key).decrypt(ZERO_NONCE, _bounded_bytes(self.root / "chunks" / chunk_name, expected + 16), aad)
                 if len(plain) != expected:
                     raise ValueError()
                 total += len(plain)
@@ -393,6 +445,24 @@ class Container:
             for version in item.get("history", []):
                 self._verify_entry(version)
 
+    def _copy_current_snapshot(self, staging: Path) -> None:
+        manifest = self._manifest()
+        staging.mkdir()
+        (staging / "chunks").mkdir()
+        _atomic(staging / "header.json", _bounded_bytes(self.root / "header.json", MAX_HEADER_BYTES))
+        slot_name = f"slot{manifest['generation'] % 2}.json"
+        _atomic(staging / slot_name, _bounded_bytes(self.root / slot_name, MAX_MANIFEST_BYTES * 2))
+        entries = list(manifest["files"].values())
+        entries.extend(item["file"] for item in manifest.get("trash", {}).values())
+        chunk_names = set()
+        for item in entries:
+            for version in [item["current"], *item.get("history", [])]:
+                chunk_names.update(version["chunks"])
+        for name in sorted(chunk_names):
+            if not isinstance(name, str) or not name.endswith(".bin") or "/" in name or "\\" in name:
+                raise ContainerError("Invalid chunk reference")
+            _atomic(staging / "chunks" / name, _bounded_bytes(self.root / "chunks" / name, CHUNK + 16))
+
     @_writer
     def create_backup(self, destination: str | Path) -> None:
         destination = Path(destination).resolve()
@@ -404,13 +474,9 @@ class Container:
         self.verify()
         staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
         try:
-            shutil.copytree(root, staging)
-            for path in staging.rglob("*"):
-                if path.is_file():
-                    with path.open("rb+") as stream:
-                        os.fsync(stream.fileno())
+            self._copy_current_snapshot(staging)
             Container(staging, self.cid, self.mek, self.header).verify()
-            os.replace(staging, destination)
+            _replace_with_retry(staging, destination)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
@@ -427,9 +493,9 @@ class Container:
         password_view.verify()
         staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
         try:
-            shutil.copytree(backup, staging)
+            password_view._copy_current_snapshot(staging)
             Container.unlock(staging, password=password).verify()
-            os.replace(staging, destination)
+            _replace_with_retry(staging, destination)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
@@ -443,7 +509,7 @@ class Container:
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = dict(verified.header)
         header["kdf"] = params
-        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params))
+        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _counter_aad(header))
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
 
@@ -456,8 +522,12 @@ class Container:
             raise ContainerError("Recovery regeneration limit reached")
         secret = secrets.token_bytes(32)
         header = dict(verified.header)
-        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek)
         header["recovery_regenerations"] += 1
+        header["counter_auth"] = 1
+        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek, _counter_aad(header))
+        params = header["kdf"]
+        header["password"] = _seal(_password_key(current_password, _un64(params["salt"])), self.cid,
+                                   "password", self.mek, _encode(params) + _counter_aad(header))
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
         return _recovery_text(secret)

@@ -1,7 +1,7 @@
 ; Prototype installer. Code signing and background service are release gates.
 #define AppName "Secure Pendrive Prototype"
 #define AppVersion "0.1.0"
-#define SourceExe "..\dist\SecurePendrivePrototype.exe"
+#define SourceDir "..\dist\SecurePendrivePrototype"
 
 [Setup]
 AppId={{6BCE6DF2-43A5-4C8D-A2E7-7BC759B5CA96}
@@ -17,7 +17,7 @@ PrivilegesRequired=lowest
 UninstallDisplayIcon={app}\SecurePendrivePrototype.exe
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"

@@ -6,4 +6,10 @@ __pycache__/
 *.spv/
 build/
 dist/
+build-*/
+dist-*/
+.venv313/
+.pythons/
+.uv-cache/
 *.spec
+!installer/SecurePendrivePrototype.spec

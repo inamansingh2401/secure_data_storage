@@ -1,4 +1,5 @@
 import os
+import json
 
 import pytest
 
@@ -217,3 +218,64 @@ def test_interrupted_commit_keeps_last_valid_file(tmp_path, monkeypatch):
     output = tmp_path / "output"
     reopened.read_file("item", output)
     assert output.read_bytes() == b"committed"
+
+
+def test_oversized_records_rejected_before_decryption(tmp_path):
+    from secure_pendrive.engine import MAX_HEADER_BYTES
+
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    (vault.root / "header.json").write_bytes(b"x" * (MAX_HEADER_BYTES + 1))
+    with pytest.raises(ContainerError):
+        Container.unlock(vault.root, password=PASSWORD)
+
+
+def test_backup_excludes_unreferenced_chunks(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "input"
+    source.write_bytes(b"tracked")
+    vault.import_file(source, "item")
+    (vault.root / "chunks" / "orphan.bin").write_bytes(b"unreferenced")
+    backup = tmp_path / "backup"
+    vault.create_backup(backup)
+    assert not (backup / "chunks" / "orphan.bin").exists()
+    assert len(list((backup / "chunks").glob("*.bin"))) == 1
+
+
+def test_oversized_ciphertext_rejected(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "input"
+    source.write_bytes(b"tracked")
+    vault.import_file(source, "item")
+    entry = vault._manifest()["files"]["item"]["current"]
+    (vault.root / "chunks" / entry["chunks"][0]).write_bytes(b"x" * 100)
+    with pytest.raises(ContainerError):
+        vault.verify()
+
+
+def test_recovery_counter_tamper_rejected(tmp_path):
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    header_path = vault.root / "header.json"
+    header = json.loads(header_path.read_text())
+    header["recovery_regenerations"] = 1
+    header_path.write_text(json.dumps(header))
+    with pytest.raises(ContainerError):
+        Container.unlock(vault.root, password=PASSWORD)
+    with pytest.raises(ContainerError):
+        Container.unlock(vault.root, recovery=recovery)
+
+
+def test_legacy_prototype_header_upgrades_on_recovery_rotation(tmp_path):
+    from secure_pendrive import engine
+
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    header = dict(vault.header)
+    header.pop("counter_auth")
+    params = header["kdf"]
+    password_key = engine._password_key(PASSWORD, engine._un64(params["salt"]))
+    header["password"] = engine._seal(password_key, vault.cid, "password", vault.mek, engine._encode(params))
+    header["recovery"] = engine._seal(engine._recovery_bytes(recovery), vault.cid, "recovery", vault.mek)
+    (vault.root / "header.json").write_bytes(engine._encode(header))
+    legacy = Container.unlock(vault.root, password=PASSWORD)
+    assert Container.unlock(vault.root, recovery=recovery).mek == legacy.mek
+    updated_recovery = legacy.regenerate_recovery(PASSWORD)
+    assert Container.unlock(vault.root, recovery=updated_recovery).header["counter_auth"] == 1

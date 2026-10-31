@@ -9,12 +9,20 @@ if (-not (Test-Path -LiteralPath $pythonExe)) {
     throw 'Create .venv and install the desktop and build extras first.'
 }
 
-& $pythonExe -m PyInstaller --noconfirm --clean --windowed --onefile --name SecurePendrivePrototype --distpath (Join-Path $projectRoot 'dist') --workpath (Join-Path $projectRoot 'build') --specpath (Join-Path $projectRoot 'build') (Join-Path $projectRoot 'run_desktop.py')
+& $pythonExe -m PyInstaller --noconfirm --clean --distpath (Join-Path $projectRoot 'dist') --workpath (Join-Path $projectRoot 'build') (Join-Path $projectRoot 'installer\SecurePendrivePrototype.spec')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
+$exePath = Join-Path $projectRoot 'dist\SecurePendrivePrototype\SecurePendrivePrototype.exe'
+$smoke = Start-Process -FilePath $exePath -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
+if ($smoke.ExitCode -ne 0) { throw 'Frozen application startup test failed.' }
 
 if ($BuildInstaller) {
     $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if (-not $compiler) {
+        $candidate = Join-Path $env:USERPROFILE 'AppData\Local\Programs\Inno Setup 6\ISCC.exe'
+        if (Test-Path -LiteralPath $candidate) { $compiler = Get-Item -LiteralPath $candidate }
+    }
     if (-not $compiler) { throw 'Inno Setup ISCC.exe is required for -BuildInstaller.' }
-    & $compiler.Source (Join-Path $projectRoot 'installer\SecurePendrivePrototype.iss')
+    $compilerPath = if ($compiler.Source) { $compiler.Source } else { $compiler.FullName }
+    & $compilerPath (Join-Path $projectRoot 'installer\SecurePendrivePrototype.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
 }
