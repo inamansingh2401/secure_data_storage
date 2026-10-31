@@ -101,3 +101,55 @@ def test_metadata_tamper_rejected(tmp_path):
         path.write_bytes(payload)
     with pytest.raises(ContainerError):
         Container.unlock(vault.root, password=PASSWORD)
+
+
+def test_folders_rename_trash_and_restore(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    vault.create_folder("docs")
+    vault.create_folder("docs/work")
+    source = tmp_path / "in"
+    source.write_bytes(b"contents")
+    vault.import_file(source, "docs/work/old.txt")
+    vault.rename_file("docs/work/old.txt", "docs/work/new.txt")
+    assert vault.list_folders() == ["docs", "docs/work"]
+    assert vault.list_files() == ["docs/work/new.txt"]
+    item_id = vault.move_to_trash("docs/work/new.txt")
+    assert vault.list_files() == []
+    assert vault.list_trash()[item_id] == "docs/work/new.txt"
+    reopened = Container.unlock(vault.root, password=PASSWORD)
+    assert reopened.restore_from_trash(item_id) == "docs/work/new.txt"
+    out = tmp_path / "out"
+    reopened.read_file("docs/work/new.txt", out)
+    assert out.read_bytes() == b"contents"
+
+
+def test_restore_conflict_and_path_validation(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "in"
+    source.write_bytes(b"first")
+    vault.import_file(source, "item")
+    item_id = vault.move_to_trash("item")
+    source.write_bytes(b"second")
+    vault.import_file(source, "item")
+    with pytest.raises(ContainerError, match="exists"):
+        vault.restore_from_trash(item_id)
+    assert item_id in vault.list_trash()
+    for bad in ("../escape", "/absolute", "a//b", "a\\b"):
+        with pytest.raises(ContainerError):
+            vault.create_folder(bad)
+
+
+def test_restore_old_version(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "in"
+    source.write_bytes(b"first")
+    vault.import_file(source, "item")
+    source.write_bytes(b"second")
+    vault.import_file(source, "item")
+    assert vault.version_count("item") == 2
+    vault.restore_version("item", 0)
+    out = tmp_path / "out"
+    vault.read_file("item", out)
+    assert out.read_bytes() == b"first"
+    with pytest.raises(ContainerError):
+        vault.restore_version("item", -1)

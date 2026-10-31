@@ -10,7 +10,8 @@ from .engine import Container, ContainerError
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Secure Pendrive experimental container; do not use for valuable data")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery"):
+    for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery",
+                    "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version"):
         p = sub.add_parser(command)
         p.add_argument("container")
         if command == "import":
@@ -19,6 +20,16 @@ def main(argv=None):
         if command == "export":
             p.add_argument("name")
             p.add_argument("destination")
+        if command in ("mkdir", "trash", "versions"):
+            p.add_argument("path")
+        if command == "rename":
+            p.add_argument("old")
+            p.add_argument("new")
+        if command == "restore":
+            p.add_argument("item_id")
+        if command == "restore-version":
+            p.add_argument("path")
+            p.add_argument("history_index", type=int)
     args = parser.parse_args(argv)
     try:
         password = getpass.getpass("Password: ")
@@ -32,6 +43,8 @@ def main(argv=None):
             return 0
         container = Container.unlock(args.container, password=password)
         if args.command == "list":
+            for name in container.list_folders():
+                print(name + "/")
             for name in container.list_files():
                 print(name)
         elif args.command == "import":
@@ -48,6 +61,21 @@ def main(argv=None):
         elif args.command == "regenerate-recovery":
             print("New recovery key (the previous key no longer opens the current container):")
             print(container.regenerate_recovery(password))
+        elif args.command == "mkdir":
+            container.create_folder(args.path)
+        elif args.command == "rename":
+            container.rename_file(args.old, args.new)
+        elif args.command == "trash":
+            print(container.move_to_trash(args.path))
+        elif args.command == "list-trash":
+            for item_id, path in container.list_trash().items():
+                print(f"{item_id}  {path}")
+        elif args.command == "restore":
+            print(container.restore_from_trash(args.item_id))
+        elif args.command == "versions":
+            print(container.version_count(args.path))
+        elif args.command == "restore-version":
+            container.restore_version(args.path, args.history_index)
         return 0
     except ContainerError as exc:
         print(f"Error: {exc}", file=sys.stderr)

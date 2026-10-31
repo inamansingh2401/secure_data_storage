@@ -9,7 +9,7 @@ import json
 import os
 import secrets
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -27,6 +27,15 @@ LABEL = b"SPV1-prototype\0"
 
 class ContainerError(Exception):
     pass
+
+
+def _logical_path(value: str) -> str:
+    if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
+        raise ContainerError("Invalid container path")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") or any(unicodedata.category(c).startswith("C") for c in part) for part in parts):
+        raise ContainerError("Invalid container path")
+    return str(PurePosixPath(*parts))
 
 
 def _b64(value: bytes) -> str:
@@ -121,7 +130,7 @@ class Container:
                   "recovery": _seal(recovery, cid, "recovery", mek), "recovery_regenerations": 0}
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
-        obj._commit({"files": {}, "generation": 0})
+        obj._commit({"files": {}, "folders": [], "trash": {}, "generation": 0})
         return obj, _recovery_text(recovery)
 
     @classmethod
@@ -175,12 +184,96 @@ class Container:
     def list_files(self) -> list[str]:
         return sorted(self._manifest()["files"])
 
+    def list_folders(self) -> list[str]:
+        return sorted(self._manifest().get("folders", []))
+
+    def list_trash(self) -> dict[str, str]:
+        return {key: item["path"] for key, item in self._manifest().get("trash", {}).items()}
+
+    @staticmethod
+    def _require_parent(manifest: dict, path: str) -> None:
+        parent = str(PurePosixPath(path).parent)
+        if parent != "." and parent not in manifest.get("folders", []):
+            raise ContainerError("Parent folder does not exist")
+
+    def create_folder(self, path: str) -> None:
+        path = _logical_path(path)
+        manifest = self._manifest()
+        self._require_parent(manifest, path)
+        if path in manifest.get("folders", []) or path in manifest["files"]:
+            raise ContainerError("Path already exists")
+        manifest.setdefault("folders", []).append(path)
+        manifest["generation"] += 1
+        self._commit(manifest)
+
+    def rename_file(self, old: str, new: str) -> None:
+        old, new = _logical_path(old), _logical_path(new)
+        manifest = self._manifest()
+        self._require_parent(manifest, new)
+        if old not in manifest["files"]:
+            raise ContainerError("File does not exist")
+        if new in manifest["files"] or new in manifest.get("folders", []):
+            raise ContainerError("Destination already exists")
+        manifest["files"][new] = manifest["files"].pop(old)
+        manifest["generation"] += 1
+        self._commit(manifest)
+
+    def move_to_trash(self, path: str) -> str:
+        path = _logical_path(path)
+        manifest = self._manifest()
+        if path not in manifest["files"]:
+            raise ContainerError("File does not exist")
+        item_id = secrets.token_hex(16)
+        manifest.setdefault("trash", {})[item_id] = {"path": path, "file": manifest["files"].pop(path)}
+        manifest["generation"] += 1
+        self._commit(manifest)
+        return item_id
+
+    def restore_from_trash(self, item_id: str) -> str:
+        manifest = self._manifest()
+        try:
+            item = manifest.setdefault("trash", {})[item_id]
+        except KeyError as exc:
+            raise ContainerError("Trash item does not exist") from exc
+        path = item["path"]
+        self._require_parent(manifest, path)
+        if path in manifest["files"] or path in manifest.get("folders", []):
+            raise ContainerError("Restore path already exists")
+        manifest["files"][path] = item["file"]
+        del manifest["trash"][item_id]
+        manifest["generation"] += 1
+        self._commit(manifest)
+        return path
+
+    def version_count(self, path: str) -> int:
+        path = _logical_path(path)
+        try:
+            return len(self._manifest()["files"][path]["history"]) + 1
+        except KeyError as exc:
+            raise ContainerError("File does not exist") from exc
+
+    def restore_version(self, path: str, history_index: int) -> None:
+        path = _logical_path(path)
+        if history_index < 0:
+            raise ContainerError("Version does not exist")
+        manifest = self._manifest()
+        try:
+            item = manifest["files"][path]
+            old = item["history"].pop(history_index)
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ContainerError("Version does not exist") from exc
+        item["history"].append(item["current"])
+        item["current"] = old
+        manifest["generation"] += 1
+        self._commit(manifest)
+
     def import_file(self, source: str | Path, name: str | None = None) -> None:
         source = Path(source)
-        name = name or source.name
-        if not name or name in (".", "..") or "/" in name or "\\" in name:
-            raise ContainerError("Use a simple file name")
+        name = _logical_path(name or source.name)
         manifest = self._manifest()
+        self._require_parent(manifest, name)
+        if name in manifest.get("folders", []):
+            raise ContainerError("Path is a folder")
         version, fek = secrets.token_bytes(16), secrets.token_bytes(32)
         size = source.stat().st_size
         count = max(1, (size + CHUNK - 1) // CHUNK)
@@ -210,6 +303,7 @@ class Container:
 
     def read_file(self, name: str, destination: str | Path) -> None:
         try:
+            name = _logical_path(name)
             entry = self._manifest()["files"][name]["current"]
             version, size = bytes.fromhex(entry["version"]), entry["size"]
             fek = _open(self.mek, self.cid, "fek", entry["fek"], version)
