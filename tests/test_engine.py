@@ -1,0 +1,103 @@
+import os
+
+import pytest
+
+from secure_pendrive.engine import Container, ContainerError
+
+
+PASSWORD = "correct horse"
+
+
+def test_roundtrip_credentials_and_versions(tmp_path):
+    root = tmp_path / "vault"
+    vault, recovery = Container.create(root, PASSWORD)
+    source = tmp_path / "input.bin"
+    data = os.urandom(4 * 1024 * 1024 + 29)
+    source.write_bytes(data)
+    vault.import_file(source, "sample.bin")
+    assert vault.list_files() == ["sample.bin"]
+    out = tmp_path / "out.bin"
+    Container.unlock(root, recovery=recovery).read_file("sample.bin", out)
+    assert out.read_bytes() == data
+    with pytest.raises(ContainerError):
+        Container.unlock(root, password="wrongpass123")
+    vault.change_password(PASSWORD, "new password")
+    with pytest.raises(ContainerError):
+        Container.unlock(root, password=PASSWORD)
+    assert Container.unlock(root, password="new password").list_files() == ["sample.bin"]
+    new_recovery = vault.regenerate_recovery("new password")
+    with pytest.raises(ContainerError):
+        Container.unlock(root, recovery=recovery)
+    assert Container.unlock(root, recovery=new_recovery).list_files() == ["sample.bin"]
+    source.write_bytes(b"second version")
+    vault.import_file(source, "sample.bin")
+    vault.read_file("sample.bin", out)
+    assert out.read_bytes() == b"second version"
+    assert len(vault._manifest()["files"]["sample.bin"]["history"]) == 1
+
+
+def test_tamper_rejected_without_overwriting_destination(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "in"
+    source.write_bytes(b"secret")
+    vault.import_file(source)
+    entry = vault._manifest()["files"]["in"]["current"]
+    chunk = vault.root / "chunks" / entry["chunks"][0]
+    damaged = bytearray(chunk.read_bytes())
+    damaged[-1] ^= 1
+    chunk.write_bytes(damaged)
+    out = tmp_path / "out"
+    out.write_bytes(b"keep")
+    with pytest.raises(Exception):
+        vault.read_file("in", out)
+    assert out.read_bytes() == b"keep"
+
+
+def test_damaged_latest_commit_recovers_previous(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "in"
+    source.write_bytes(b"v1")
+    vault.import_file(source)
+    source.write_bytes(b"v2")
+    vault.import_file(source)
+    latest = vault.root / "slot0.json"  # generation 2
+    latest.write_text("damaged")
+    reopened = Container.unlock(vault.root, password=PASSWORD)
+    out = tmp_path / "out"
+    reopened.read_file("in", out)
+    assert out.read_bytes() == b"v1"
+
+
+def test_recovery_regeneration_limit(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    for _ in range(3):
+        vault.regenerate_recovery(PASSWORD)
+    with pytest.raises(ContainerError, match="limit"):
+        vault.regenerate_recovery(PASSWORD)
+
+
+def test_empty_file_and_wrong_recovery(tmp_path):
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    vault.import_file(empty)
+    out = tmp_path / "out"
+    vault.read_file("empty", out)
+    assert out.read_bytes() == b""
+    changed = ("B" if recovery[0] == "A" else "A") + recovery[1:]
+    with pytest.raises(ContainerError):
+        Container.unlock(vault.root, recovery=changed)
+
+
+def test_metadata_tamper_rejected(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "in"
+    source.write_bytes(b"data")
+    vault.import_file(source)
+    for slot in ("slot0.json", "slot1.json"):
+        path = vault.root / slot
+        payload = bytearray(path.read_bytes())
+        payload[-5] ^= 1
+        path.write_bytes(payload)
+    with pytest.raises(ContainerError):
+        Container.unlock(vault.root, password=PASSWORD)

@@ -1,0 +1,272 @@
+"""Small, testable encrypted-container prototype; not a production format."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import unicodedata
+from pathlib import Path
+
+from argon2.low_level import Type, hash_secret_raw
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives import hashes
+
+FORMAT = 1
+CHUNK = 4 * 1024 * 1024
+ARGON_MEMORY_KIB = 65536
+ARGON_TIME = 3
+ARGON_LANES = 4
+ZERO_NONCE = bytes(12)
+LABEL = b"SPV1-prototype\0"
+
+
+class ContainerError(Exception):
+    pass
+
+
+def _b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
+
+
+def _un64(value: str) -> bytes:
+    return base64.b64decode(value, validate=True)
+
+
+def _encode(obj: object) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _derive(parent: bytes, container_id: bytes, role: bytes, identity: bytes) -> bytes:
+    info = LABEL + len(role).to_bytes(2, "big") + role + len(identity).to_bytes(2, "big") + identity
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=container_id, info=info).derive(parent)
+
+
+def _password_key(password: str, salt: bytes) -> bytes:
+    password = unicodedata.normalize("NFC", password)
+    if not 10 <= len(password) <= 16 or any(unicodedata.category(c).startswith("C") for c in password):
+        raise ContainerError("Password must contain 10–16 non-control characters")
+    return hash_secret_raw(password.encode("utf-8"), salt, ARGON_TIME, ARGON_MEMORY_KIB, ARGON_LANES, 32, Type.ID)
+
+
+def _seal(parent: bytes, cid: bytes, role: str, plaintext: bytes, aad_extra: bytes = b"") -> dict:
+    eid = secrets.token_bytes(16)
+    role_bytes = role.encode("ascii")
+    key = _derive(parent, cid, role_bytes, eid)
+    aad = LABEL + cid + role_bytes + eid + aad_extra
+    return {"id": eid.hex(), "data": _b64(AESGCM(key).encrypt(ZERO_NONCE, plaintext, aad))}
+
+
+def _open(parent: bytes, cid: bytes, role: str, record: dict, aad_extra: bytes = b"") -> bytes:
+    eid = bytes.fromhex(record["id"])
+    if len(eid) != 16:
+        raise ContainerError("Invalid envelope")
+    role_bytes = role.encode("ascii")
+    key = _derive(parent, cid, role_bytes, eid)
+    aad = LABEL + cid + role_bytes + eid + aad_extra
+    return AESGCM(key).decrypt(ZERO_NONCE, _un64(record["data"]), aad)
+
+
+def _atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".pending-" + secrets.token_hex(8))
+    try:
+        with tmp.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _recovery_text(secret: bytes) -> str:
+    check = hashlib.sha256(b"SPV1-recovery-check" + secret).digest()[:3]
+    check20 = int.from_bytes(check, "big") >> 4
+    raw = base64.b32encode(secret).decode("ascii").rstrip("=") + base64.b32encode((check20 << 4).to_bytes(3, "big")).decode("ascii")[:4]
+    return "-".join(raw[i:i + 4] for i in range(0, len(raw), 4))
+
+
+def _recovery_bytes(text: str) -> bytes:
+    compact = text.replace("-", "").upper()
+    if len(compact) != 56:
+        raise ContainerError("Invalid recovery key")
+    try:
+        secret = base64.b32decode(compact[:52] + "====", casefold=False)
+    except Exception as exc:
+        raise ContainerError("Invalid recovery key") from exc
+    if len(secret) != 32 or _recovery_text(secret).replace("-", "") != compact:
+        raise ContainerError("Invalid recovery key checksum")
+    return secret
+
+
+class Container:
+    def __init__(self, root: Path, cid: bytes, mek: bytes, header: dict):
+        self.root, self.cid, self.mek, self.header = root, cid, mek, header
+
+    @classmethod
+    def create(cls, root: str | Path, password: str) -> tuple["Container", str]:
+        root = Path(root)
+        if root.exists() and any(root.iterdir()):
+            raise ContainerError("Target directory is not empty")
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "chunks").mkdir()
+        cid, mek, recovery, salt = (secrets.token_bytes(n) for n in (16, 32, 32, 16))
+        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
+        header = {"format": FORMAT, "container_id": cid.hex(), "kdf": params,
+                  "password": _seal(_password_key(password, salt), cid, "password", mek, _encode(params)),
+                  "recovery": _seal(recovery, cid, "recovery", mek), "recovery_regenerations": 0}
+        _atomic(root / "header.json", _encode(header))
+        obj = cls(root, cid, mek, header)
+        obj._commit({"files": {}, "generation": 0})
+        return obj, _recovery_text(recovery)
+
+    @classmethod
+    def unlock(cls, root: str | Path, *, password: str | None = None, recovery: str | None = None) -> "Container":
+        root = Path(root)
+        try:
+            header = json.loads((root / "header.json").read_bytes())
+            if header["format"] != FORMAT or len(bytes.fromhex(header["container_id"])) != 16:
+                raise ValueError()
+            cid = bytes.fromhex(header["container_id"])
+            if (password is None) == (recovery is None):
+                raise ContainerError("Provide exactly one credential")
+            if password is not None:
+                params = header["kdf"]
+                if (params["memory_kib"], params["time"], params["lanes"]) != (ARGON_MEMORY_KIB, ARGON_TIME, ARGON_LANES):
+                    raise ContainerError("Unsupported KDF parameters")
+                mek = _open(_password_key(password, _un64(params["salt"])), cid, "password", header["password"], _encode(params))
+            else:
+                mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"])
+            if len(mek) != 32:
+                raise ValueError()
+            obj = cls(root, cid, mek, header)
+            obj._manifest()
+            return obj
+        except ContainerError:
+            raise
+        except Exception as exc:
+            raise ContainerError("Cannot unlock or container is damaged") from exc
+
+    def _manifest(self) -> dict:
+        slots = []
+        for name in ("slot0.json", "slot1.json"):
+            path = self.root / name
+            if path.exists():
+                try:
+                    rec = json.loads(path.read_bytes())
+                    plain = _open(self.mek, self.cid, "manifest", rec["envelope"])
+                    data = json.loads(plain)
+                    if data["generation"] == rec["generation"] and isinstance(data["files"], dict):
+                        slots.append(data)
+                except Exception:
+                    continue
+        if not slots:
+            raise ContainerError("No valid committed manifest")
+        return max(slots, key=lambda x: x["generation"])
+
+    def _commit(self, manifest: dict) -> None:
+        rec = {"generation": manifest["generation"], "envelope": _seal(self.mek, self.cid, "manifest", _encode(manifest))}
+        _atomic(self.root / f"slot{manifest['generation'] % 2}.json", _encode(rec))
+
+    def list_files(self) -> list[str]:
+        return sorted(self._manifest()["files"])
+
+    def import_file(self, source: str | Path, name: str | None = None) -> None:
+        source = Path(source)
+        name = name or source.name
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            raise ContainerError("Use a simple file name")
+        manifest = self._manifest()
+        version, fek = secrets.token_bytes(16), secrets.token_bytes(32)
+        size = source.stat().st_size
+        count = max(1, (size + CHUNK - 1) // CHUNK)
+        chunks = []
+        with source.open("rb") as stream:
+            total = 0
+            for i in range(count):
+                plain = stream.read(CHUNK)
+                expected = min(CHUNK, size - total)
+                if len(plain) != expected:
+                    raise ContainerError("Source changed during import")
+                key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
+                aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + len(plain).to_bytes(4, "big")
+                chunk_name = version.hex() + f"-{i:016x}.bin"
+                _atomic(self.root / "chunks" / chunk_name, AESGCM(key).encrypt(ZERO_NONCE, plain, aad))
+                chunks.append(chunk_name)
+                total += len(plain)
+            if stream.read(1) or total != size:
+                raise ContainerError("Source changed during import")
+        old = manifest["files"].get(name)
+        history = [] if old is None else old.get("history", []) + [old["current"]]
+        entry = {"version": version.hex(), "size": size, "chunks": chunks,
+                 "fek": _seal(self.mek, self.cid, "fek", fek, version)}
+        manifest["files"][name] = {"current": entry, "history": history}
+        manifest["generation"] += 1
+        self._commit(manifest)
+
+    def read_file(self, name: str, destination: str | Path) -> None:
+        try:
+            entry = self._manifest()["files"][name]["current"]
+            version, size = bytes.fromhex(entry["version"]), entry["size"]
+            fek = _open(self.mek, self.cid, "fek", entry["fek"], version)
+            count = len(entry["chunks"])
+            if count != max(1, (size + CHUNK - 1) // CHUNK):
+                raise ContainerError("Invalid chunk count")
+            destination = Path(destination)
+            tmp = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
+            try:
+                with tmp.open("xb") as out:
+                    total = 0
+                    for i, chunk_name in enumerate(entry["chunks"]):
+                        if chunk_name != version.hex() + f"-{i:016x}.bin":
+                            raise ContainerError("Invalid chunk identity")
+                        cipher = (self.root / "chunks" / chunk_name).read_bytes()
+                        key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
+                        expected = min(CHUNK, size - total)
+                        aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + expected.to_bytes(4, "big")
+                        plain = AESGCM(key).decrypt(ZERO_NONCE, cipher, aad)
+                        if len(plain) != expected:
+                            raise ContainerError("Invalid chunk length")
+                        out.write(plain)
+                        total += len(plain)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if total != size:
+                    raise ContainerError("Invalid file length")
+                os.replace(tmp, destination)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except ContainerError:
+            raise
+        except Exception as exc:
+            raise ContainerError("File missing or damaged") from exc
+
+    def change_password(self, current: str, new: str) -> None:
+        verified = Container.unlock(self.root, password=current)
+        if not hmac.compare_digest(verified.mek, self.mek):
+            raise ContainerError("Wrong current password")
+        salt = secrets.token_bytes(16)
+        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
+        header = dict(self.header)
+        header["kdf"] = params
+        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params))
+        _atomic(self.root / "header.json", _encode(header))
+        self.header = header
+
+    def regenerate_recovery(self, current_password: str) -> str:
+        verified = Container.unlock(self.root, password=current_password)
+        if not hmac.compare_digest(verified.mek, self.mek):
+            raise ContainerError("Wrong current password")
+        if self.header["recovery_regenerations"] >= 3:
+            raise ContainerError("Recovery regeneration limit reached")
+        secret = secrets.token_bytes(32)
+        header = dict(self.header)
+        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek)
+        header["recovery_regenerations"] += 1
+        _atomic(self.root / "header.json", _encode(header))
+        self.header = header
+        return _recovery_text(secret)
