@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .engine import Container, ContainerError
+from .session import SessionGuard
 
 
 class VaultWindow(QMainWindow):
@@ -22,10 +23,14 @@ class VaultWindow(QMainWindow):
         self.resize(760, 520)
         self.vault: Container | None = None
         self.root: Path | None = None
+        self.guard: SessionGuard | None = None
         self.timer = QTimer(self)
         self.timer.setInterval(5 * 60 * 1000)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.lock)
+        self.device_timer = QTimer(self)
+        self.device_timer.setInterval(500)
+        self.device_timer.timeout.connect(self._check_container)
         QApplication.instance().installEventFilter(self)
         self._show_locked()
 
@@ -70,6 +75,12 @@ class VaultWindow(QMainWindow):
         self.setCentralWidget(panel)
         self._refresh()
         self.timer.start()
+        self.device_timer.start()
+
+    def _check_container(self):
+        if self.guard is not None and not self.guard.check():
+            self.lock()
+            QMessageBox.warning(self, "Secure Pendrive", "Container disconnected or changed. Session locked.")
 
     def _refresh(self):
         self.files.clear()
@@ -94,6 +105,7 @@ class VaultWindow(QMainWindow):
         try:
             vault, recovery = Container.create(root, password)
             self.vault, self.root = vault, Path(root)
+            self.guard = vault.guard
             box = QMessageBox(self)
             box.setWindowTitle("Save your recovery key")
             box.setText("Save this key securely. It will not be shown again in this state:")
@@ -115,6 +127,7 @@ class VaultWindow(QMainWindow):
         try:
             self.vault = Container.unlock(root, password=password)
             self.root = Path(root)
+            self.guard = self.vault.guard
             self._show_open()
         except ContainerError as exc:
             self._error(exc)
@@ -147,6 +160,7 @@ class VaultWindow(QMainWindow):
         password = self._password("Confirm export with current password")
         if password is None:
             return
+        checked = None
         try:
             checked = Container.unlock(self.root, password=password)
             if not hmac.compare_digest(checked.mek, self.vault.mek):
@@ -155,6 +169,9 @@ class VaultWindow(QMainWindow):
             QMessageBox.information(self, "Secure Pendrive", "Export completed")
         except ContainerError as exc:
             self._error(exc)
+        finally:
+            if checked is not None:
+                checked.close()
 
     def new_folder(self):
         name, ok = QInputDialog.getText(self, "New folder", "Folder path:")
@@ -187,8 +204,12 @@ class VaultWindow(QMainWindow):
 
     def lock(self):
         self.timer.stop()
+        self.device_timer.stop()
+        if self.vault is not None:
+            self.vault.close()
         self.vault = None
         self.root = None
+        self.guard = None
         self._show_locked()
 
 

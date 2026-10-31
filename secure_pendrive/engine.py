@@ -38,8 +38,10 @@ class ContainerError(Exception):
 def _writer(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
+        self._check_session()
         try:
             with FileLock(str(self.root / ".writer.lock"), timeout=10):
+                self._check_session()
                 return method(self, *args, **kwargs)
         except Timeout as exc:
             raise ContainerError("Container is busy") from exc
@@ -162,6 +164,28 @@ def _counter_aad(header: dict) -> bytes:
 class Container:
     def __init__(self, root: Path, cid: bytes, mek: bytes, header: dict):
         self.root, self.cid, self.mek, self.header = root, cid, mek, header
+        self.closed = False
+        self.guard = None
+
+    def _check_session(self) -> None:
+        if self.closed:
+            raise ContainerError("Session is locked")
+        if self.guard is not None and not self.guard.check():
+            raise ContainerError("Container disconnected or changed; session locked")
+
+    def watch_session(self) -> None:
+        """Bind an unlocked session to its present directory identity."""
+        self._check_session()
+        from .session import SessionGuard
+
+        self.guard = SessionGuard(self)
+
+    def close(self) -> None:
+        """Invalidate this session and release references to its key material."""
+        self.mek = bytes(32)
+        self.header = {}
+        self.guard = None
+        self.closed = True
 
     @classmethod
     def create(cls, root: str | Path, password: str) -> tuple["Container", str]:
@@ -179,6 +203,7 @@ class Container:
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
         obj._commit({"files": {}, "folders": [], "trash": {}, "generation": 0})
+        obj.watch_session()
         return obj, _recovery_text(recovery)
 
     @classmethod
@@ -202,6 +227,7 @@ class Container:
                 raise ValueError()
             obj = cls(root, cid, mek, header)
             obj._manifest()
+            obj.watch_session()
             return obj
         except ContainerError:
             raise
@@ -209,6 +235,7 @@ class Container:
             raise ContainerError("Cannot unlock or container is damaged") from exc
 
     def _manifest(self) -> dict:
+        self._check_session()
         slots = []
         for name in ("slot0.json", "slot1.json"):
             path = self.root / name
@@ -228,6 +255,7 @@ class Container:
         return max(slots, key=lambda x: x["generation"])
 
     def _commit(self, manifest: dict) -> None:
+        self._check_session()
         plain = _encode(manifest)
         if len(plain) > MAX_MANIFEST_BYTES:
             raise ContainerError("Container index exceeds size limit")
@@ -353,6 +381,7 @@ class Container:
         with source.open("rb") as stream:
             total = 0
             for i in range(count):
+                self._check_session()
                 plain = stream.read(CHUNK)
                 expected = min(CHUNK, size - total)
                 if len(plain) != expected:
@@ -388,6 +417,7 @@ class Container:
                 with tmp.open("xb") as out:
                     total = 0
                     for i, chunk_name in enumerate(entry["chunks"]):
+                        self._check_session()
                         if chunk_name != version.hex() + f"-{i:016x}.bin":
                             raise ContainerError("Invalid chunk identity")
                         expected = min(CHUNK, size - total)
@@ -403,6 +433,7 @@ class Container:
                     os.fsync(out.fileno())
                 if total != size:
                     raise ContainerError("Invalid file length")
+                self._check_session()
                 _replace_with_retry(tmp, destination)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -422,6 +453,7 @@ class Container:
                 raise ValueError()
             total = 0
             for i, chunk_name in enumerate(entry["chunks"]):
+                self._check_session()
                 if chunk_name != version.hex() + f"-{i:016x}.bin":
                     raise ValueError()
                 expected = min(CHUNK, size - total)
@@ -459,6 +491,7 @@ class Container:
             for version in [item["current"], *item.get("history", [])]:
                 chunk_names.update(version["chunks"])
         for name in sorted(chunk_names):
+            self._check_session()
             if not isinstance(name, str) or not name.endswith(".bin") or "/" in name or "\\" in name:
                 raise ContainerError("Invalid chunk reference")
             _atomic(staging / "chunks" / name, _bounded_bytes(self.root / "chunks" / name, CHUNK + 16))

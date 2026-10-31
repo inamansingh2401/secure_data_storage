@@ -3,7 +3,7 @@ SECURE PENDRIVE is a software-based secure storage solution designed to protect 
 
 ## Development status
 
-The current code is an **experimental storage prototype with a first desktop shell**. It is not security-reviewed and must not be used for valuable data. Trusted-device unlock, automatic USB removal handling, scheduled backups, lockout, signed updates, and the production installer are not implemented.
+The current code is an **experimental storage prototype with a first desktop shell**. It is not security-reviewed and must not be used for valuable data. Trusted-device unlock, event-driven USB removal handling, scheduled backups, lockout, signed updates, and the production installer are not implemented.
 
 Install with Python 3.11 or newer:
 
@@ -36,6 +36,6 @@ Prototype commands (each asks for the password without echoing it):
 
 Store the displayed recovery key somewhere safe. The prototype keeps encrypted data in the named directory. The export command requires password entry on each invocation. All commands are offline.
 
-The storage engine serializes writers with a local lock. It bounds untrusted record reads and copies only referenced encrypted chunks into backups. New containers authenticate the recovery-regeneration counter in their key envelopes; older prototype containers retain their original format until recovery regeneration. Backup rotation, scheduling, and interrupted-power testing remain future work. A physical USB device is not needed for the tests above.
+The storage engine serializes writers with a local lock. It bounds untrusted record reads and copies only referenced encrypted chunks into backups. New containers authenticate the recovery-regeneration counter in their key envelopes; older prototype containers retain their original format until recovery regeneration. Each open session checks its container directory identity before storage operations and between file chunks. The desktop shell also checks every 500 ms and locks when the container disappears or changes. This is polling and does not yet provide immediate physical-device removal handling or remove every path-swap race. Windows DPAPI host-secret storage is implemented and tested, but it is not connected to an unlock path while the CNG challenge and service are absent. Backup rotation, scheduling, and interrupted-power testing remain future work. A physical USB device is not needed for the tests above.
 
 Launch the early desktop shell with `.\.venv\Scripts\python.exe -m secure_pendrive.desktop`. It supports setup, password unlock, file list, import, password-confirmed export, folder creation, Recycle Bin move, backup, manual lock, and a five-minute inactivity lock. Run `scripts\build_windows.ps1 -BuildInstaller` to build the onedir executable and Inno Setup package. The build excludes a conflicting ICU DLL so Qt uses the Windows ICU library. The frozen executable supports `--self-test` for a startup check. **These prototype binaries are unsigned and unsuitable for release**; the installer does not include the required service or credential-gated uninstall flow.
