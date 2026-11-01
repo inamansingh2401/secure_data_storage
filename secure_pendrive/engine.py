@@ -161,6 +161,29 @@ def _counter_aad(header: dict) -> bytes:
     return b""
 
 
+def _host_identity(host: dict) -> dict:
+    try:
+        registration_id = bytes.fromhex(host["registration_id"])
+        public_key = _un64(host["public_key"])
+        if len(registration_id) != 16 or len(public_key) != 65 or public_key[0] != 4:
+            raise ValueError()
+        if host["registration_id"] != registration_id.hex() or host["public_key"] != _b64(public_key):
+            raise ValueError()
+        if not isinstance(host["envelope"], dict):
+            raise ValueError()
+        return {"registration_id": registration_id.hex(), "public_key": _b64(public_key)}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ContainerError("Invalid trusted-host registration") from exc
+
+
+def _credential_aad(header: dict) -> bytes:
+    aad = _counter_aad(header)
+    if "host" in header:
+        _host_identity(header["host"])
+        aad += b"\x00host\x00" + _encode(header["host"])
+    return aad
+
+
 class Container:
     def __init__(self, root: Path, cid: bytes, mek: bytes, header: dict):
         self.root, self.cid, self.mek, self.header = root, cid, mek, header
@@ -198,8 +221,8 @@ class Container:
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = {"format": FORMAT, "container_id": cid.hex(), "kdf": params,
                   "counter_auth": 1, "recovery_regenerations": 0}
-        header["password"] = _seal(_password_key(password, salt), cid, "password", mek, _encode(params) + _counter_aad(header))
-        header["recovery"] = _seal(recovery, cid, "recovery", mek, _counter_aad(header))
+        header["password"] = _seal(_password_key(password, salt), cid, "password", mek, _encode(params) + _credential_aad(header))
+        header["recovery"] = _seal(recovery, cid, "recovery", mek, _credential_aad(header))
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
         obj._commit({"files": {}, "folders": [], "trash": {}, "generation": 0})
@@ -220,9 +243,9 @@ class Container:
                 params = header["kdf"]
                 if (params["memory_kib"], params["time"], params["lanes"]) != (ARGON_MEMORY_KIB, ARGON_TIME, ARGON_LANES):
                     raise ContainerError("Unsupported KDF parameters")
-                mek = _open(_password_key(password, _un64(params["salt"])), cid, "password", header["password"], _encode(params) + _counter_aad(header))
+                mek = _open(_password_key(password, _un64(params["salt"])), cid, "password", header["password"], _encode(params) + _credential_aad(header))
             else:
-                mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"], _counter_aad(header))
+                mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"], _credential_aad(header))
             if len(mek) != 32:
                 raise ValueError()
             obj = cls(root, cid, mek, header)
@@ -542,7 +565,7 @@ class Container:
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = dict(verified.header)
         header["kdf"] = params
-        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _counter_aad(header))
+        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
 
@@ -557,10 +580,79 @@ class Container:
         header = dict(verified.header)
         header["recovery_regenerations"] += 1
         header["counter_auth"] = 1
-        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek, _counter_aad(header))
+        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek, _credential_aad(header))
         params = header["kdf"]
         header["password"] = _seal(_password_key(current_password, _un64(params["salt"])), self.cid,
-                                   "password", self.mek, _encode(params) + _counter_aad(header))
+                                   "password", self.mek, _encode(params) + _credential_aad(header))
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
         return _recovery_text(secret)
+
+    @_writer
+    def register_host(self, current_password: str, recovery: str) -> dict[str, str]:
+        """Register or replace the one trusted host after checking both credentials.
+
+        This prepares the CNG proof and host MEK envelope. It does not enable
+        automatic unlock; that path requires the future authenticated service.
+        """
+        from .host_secret import HostSecretStore
+        from .host_signing import CngSigningKey, key_name
+
+        password_view = recovery_view = None
+        registration_id = secrets.token_bytes(16)
+        signing_key = CngSigningKey(key_name(self.cid, registration_id))
+        store = HostSecretStore()
+        created = saved = published = False
+        try:
+            password_view = Container.unlock(self.root, password=current_password)
+            recovery_view = Container.unlock(self.root, recovery=recovery)
+            if (not hmac.compare_digest(password_view.mek, self.mek) or
+                    not hmac.compare_digest(recovery_view.mek, self.mek)):
+                raise ContainerError("Credentials do not match this container")
+            header = dict(password_view.header)
+            old_host = header.get("host")
+            public_key = signing_key.create()
+            created = True
+            host_secret = secrets.token_bytes(32)
+            store.save(self.cid, registration_id, host_secret)
+            saved = True
+            identity = {"registration_id": registration_id.hex(), "public_key": _b64(public_key)}
+            header["host"] = {**identity,
+                              "envelope": _seal(host_secret, self.cid, "host", self.mek, _encode(identity))}
+            header["counter_auth"] = 1
+            params = header["kdf"]
+            aad = _credential_aad(header)
+            header["password"] = _seal(_password_key(current_password, _un64(params["salt"])),
+                                       self.cid, "password", self.mek, _encode(params) + aad)
+            header["recovery"] = _seal(_recovery_bytes(recovery), self.cid, "recovery", self.mek, aad)
+            _atomic(self.root / "header.json", _encode(header))
+            published = True
+            self.header = header
+            if old_host is not None:
+                old_id = bytes.fromhex(old_host["registration_id"])
+                try:
+                    store.delete(self.cid, old_id)
+                except OSError:
+                    pass
+                try:
+                    CngSigningKey(key_name(self.cid, old_id)).delete()
+                except ContainerError:
+                    pass
+            return {"registration_id": registration_id.hex(),
+                    "fingerprint": hashlib.sha256(public_key).hexdigest()}
+        finally:
+            if not published:
+                if saved:
+                    try:
+                        store.delete(self.cid, registration_id)
+                    except OSError:
+                        pass
+                if created:
+                    try:
+                        signing_key.delete()
+                    except ContainerError:
+                        pass
+            if password_view is not None:
+                password_view.close()
+            if recovery_view is not None:
+                recovery_view.close()

@@ -138,3 +138,6 @@ class HostSecretStore:
             return unprotect_secret(container_id, registration_id, blob)
         except OSError as exc:
             raise ContainerError("Host credential is missing or unreadable") from exc
+
+    def delete(self, container_id: bytes, registration_id: bytes) -> None:
+        self._path(container_id, registration_id).unlink(missing_ok=True)
