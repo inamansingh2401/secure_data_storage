@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 
 from secure_pendrive.engine import Container, ContainerError
+from secure_pendrive.host_secret import HostSecretStore
+from secure_pendrive.host_signing import CngSigningKey, key_name
 
 
 _PREFIX = "SPV-Physical-Smoke-"
@@ -55,7 +57,10 @@ def run(root: Path) -> None:
     (device_folder / _MARKER).write_text(token, encoding="ascii")
     (local_folder / _MARKER).write_text(token, encoding="ascii")
     vault = None
+    registration_id = None
+    prior_local_app_data = os.environ.get("LOCALAPPDATA")
     try:
+        os.environ["LOCALAPPDATA"] = str(local_folder / "profile")
         source = local_folder / "sample.bin"
         source.write_bytes(os.urandom(4 * 1024 * 1024 + 257))
         expected = hashlib.sha256(source.read_bytes()).digest()
@@ -90,10 +95,25 @@ def run(root: Path) -> None:
             restored.close()
         if hashlib.sha256((local_folder / "restored.bin").read_bytes()).digest() != expected:
             raise ContainerError("Backup restore did not match")
-        print("PASS: removable-drive write, two-chunk round trip, credentials, session guard, backup and restore")
+        registration_id = bytes.fromhex(vault.register_host(next_password, recovery)["registration_id"])
+        host_view = Container._unlock_registered_host(vault.root)
+        try:
+            host_view.verify()
+            if host_view.mek != vault.mek:
+                raise ContainerError("Trusted-host MEK did not match")
+        finally:
+            host_view.close()
+        print("PASS: removable-drive write, two-chunk round trip, credentials, session guard, backup, restore, and trusted-host MEK unlock")
     finally:
         if vault is not None:
+            if registration_id is not None:
+                HostSecretStore().delete(vault.cid, registration_id)
+                CngSigningKey(key_name(vault.cid, registration_id)).delete()
             vault.close()
+        if prior_local_app_data is None:
+            os.environ.pop("LOCALAPPDATA", None)
+        else:
+            os.environ["LOCALAPPDATA"] = prior_local_app_data
         _cleanup(device_folder, root, token)
         _cleanup(local_folder, local_parent, token)
 

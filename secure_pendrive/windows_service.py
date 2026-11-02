@@ -31,7 +31,8 @@ def send_device_event(action: str) -> int:
     """Notify every signed-in user app; no vault or secret enters this process."""
     payload = event_message(action)
     delivered = 0
-    for session_id, _station, _state in win32ts.WTSEnumerateSessions(win32ts.WTS_CURRENT_SERVER_HANDLE):
+    for session in win32ts.WTSEnumerateSessions(win32ts.WTS_CURRENT_SERVER_HANDLE):
+        session_id = session["SessionId"]
         token = pipe = None
         impersonating = False
         try:
@@ -104,8 +105,10 @@ class SecurePendriveService(win32serviceutil.ServiceFramework):
                 continue
             try:
                 send_device_event(action)
-            except Exception:
-                servicemanager.LogErrorMsg("Secure Pendrive device notification failed")
+            except Exception as exc:
+                servicemanager.LogErrorMsg(
+                    f"Secure Pendrive device notification failed: {type(exc).__name__}: {str(exc)[:200]}"
+                )
 
     def SvcDoRun(self):
         worker = threading.Thread(target=self._send_loop, name="spv-device-events", daemon=True)

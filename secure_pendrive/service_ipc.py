@@ -107,9 +107,15 @@ class ServiceEventServer(QObject):
                 socket.deleteLater()
                 continue
             self._sockets[socket] = bytearray()
-            socket.readyRead.connect(lambda peer=socket: self._read(peer))
-            socket.disconnected.connect(lambda peer=socket: self._drop(peer))
+            socket.readyRead.connect(self._read_sender)
+            socket.disconnected.connect(self._drop_sender)
             self._read(socket)
+
+    def _read_sender(self):
+        self._read(self.sender())
+
+    def _drop_sender(self):
+        self._drop(self.sender())
 
     def _read(self, socket):
         if socket not in self._sockets:
@@ -128,8 +134,9 @@ class ServiceEventServer(QObject):
             self._drop(socket)
 
     def _drop(self, socket):
-        self._sockets.pop(socket, None)
-        socket.deleteLater()
+        if socket in self._sockets:
+            self._sockets.pop(socket)
+            socket.deleteLater()
 
     def close(self):
         for socket in tuple(self._sockets):

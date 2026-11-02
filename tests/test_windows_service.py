@@ -39,7 +39,7 @@ def test_service_sends_only_device_event_and_reverts_impersonation(monkeypatch):
             calls.append("closed")
 
     monkeypatch.setattr(windows_service.win32ts, "WTSEnumerateSessions",
-                        lambda _server: [(7, "console", 0)])
+                        lambda _server: ({"SessionId": 7, "WinStationName": "Console", "State": 0},))
     monkeypatch.setattr(windows_service.win32ts, "WTSQueryUserToken", lambda _id: Handle())
     monkeypatch.setattr(windows_service.win32security, "GetTokenInformation",
                         lambda *_args: ("sid", 0))
@@ -75,7 +75,7 @@ def test_impersonated_service_sender_reaches_user_pipe(monkeypatch):
     received = []
     server.device_event.connect(received.append)
     monkeypatch.setattr(windows_service.win32ts, "WTSEnumerateSessions",
-                        lambda _server: [(7, "console", 0)])
+                        lambda _server: ({"SessionId": 7, "WinStationName": "Console", "State": 0},))
     monkeypatch.setattr(windows_service.win32ts, "WTSQueryUserToken",
                         lambda _id: win32security.OpenProcessToken(
                             win32api.GetCurrentProcess(), win32security.TOKEN_QUERY |
