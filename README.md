@@ -5,6 +5,12 @@ SECURE PENDRIVE is a software-based secure storage solution designed to protect 
 
 The current code is an **experimental storage prototype with a Safe Vault desktop dashboard**. It is not security-reviewed and must not be used for valuable data. Trusted-device unlock and credential-gated uninstall have development-only paths; fully verified physical USB handling, scheduled backups, lockout, signed updates, and the production installer are not implemented.
 
+## Download the Windows prototype
+
+[Download Safe Vault Prototype installer (.exe)](https://github.com/inamansingh2401/secure_data_storage/raw/refs/heads/main/downloads/SafeVaultPrototype-Setup-0.1.0.exe) · [SHA-256 checksum](downloads/SafeVaultPrototype-Setup-0.1.0.exe.sha256)
+
+This unsigned development installer contains the desktop application and Windows device service. Windows may show a security warning. Keep antivirus and Windows Defender enabled while testing, and use only a disposable vault until the project has been security-reviewed. The installer requires administrator permission; the newest package has passed build and frozen executable checks, but installation of this exact build has not yet been verified on a machine.
+
 Install with Python 3.11 or newer:
 
 ```powershell
