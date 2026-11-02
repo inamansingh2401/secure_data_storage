@@ -16,7 +16,8 @@ $exePath = Join-Path $projectRoot 'dist\SecurePendrivePrototype\SecurePendrivePr
 $smoke = Start-Process -FilePath $exePath -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
 if ($smoke.ExitCode -ne 0) { throw 'Frozen application startup test failed.' }
 
-if ($BuildService) {
+# The installer always contains the service bundle, even when the caller omits -BuildService.
+if ($BuildService -or $BuildInstaller) {
     & $pythonExe -m PyInstaller --noconfirm --clean --distpath (Join-Path $projectRoot 'dist') --workpath (Join-Path $projectRoot 'build') (Join-Path $projectRoot 'installer\SecurePendriveService.spec')
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller service build failed.' }
     $serviceExe = Join-Path $projectRoot 'dist\SecurePendrivePrototypeService\SecurePendrivePrototypeService.exe'

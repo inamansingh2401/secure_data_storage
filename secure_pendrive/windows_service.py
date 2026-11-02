@@ -1,7 +1,7 @@
 """Windows SCM service prototype: signal USB changes without opening vaults.
 
-The unsigned prototype installer does not install this service. Installation,
-signed packaging, and real USB/IPC tests remain release gates.
+The development installer registers this service. Signed packaging and
+credential-gated uninstall remain release gates.
 """
 
 from __future__ import annotations

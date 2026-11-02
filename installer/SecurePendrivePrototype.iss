@@ -1,23 +1,30 @@
-; Prototype installer. Code signing and background service are release gates.
+; Development installer. Signing and credential-gated uninstall are release gates.
 #define AppName "Secure Pendrive Prototype"
 #define AppVersion "0.1.0"
 #define SourceDir "..\dist\SecurePendrivePrototype"
+#define ServiceDir "..\dist\SecurePendrivePrototypeService"
 
 [Setup]
 AppId={{6BCE6DF2-43A5-4C8D-A2E7-7BC759B5CA96}
 AppName={#AppName}
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\SecurePendrivePrototype
+DefaultDirName={commonpf64}\SecurePendrivePrototype
 DefaultGroupName={#AppName}
 OutputDir=..\dist
 OutputBaseFilename=SecurePendrivePrototype-Setup
 Compression=lzma
 SolidCompression=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+DisableDirPage=yes
+UsePreviousAppDir=no
 UninstallDisplayIcon={app}\SecurePendrivePrototype.exe
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ServiceDir}\*"; DestDir: "{app}\service"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "service_lifecycle.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"
@@ -25,3 +32,48 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe";
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
+
+[Code]
+function InitializeSetup: Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if not Exec(ExpandConstant('{sys}\sc.exe'), 'query SecurePendrivePrototypeSvc',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Could not check for an existing Secure Pendrive service.');
+  if ResultCode = 0 then
+    RaiseException('Remove the previous Secure Pendrive prototype installation before installing this build.');
+  if ResultCode <> 1060 then
+    RaiseException('Could not determine whether a Secure Pendrive service already exists.');
+  Result := True;
+end;
+
+procedure RunServiceAction(Action: String);
+var
+  ResultCode: Integer;
+  Parameters: String;
+begin
+  Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\service_lifecycle.ps1') + '" -Action ' + Action;
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    Parameters, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated,
+    ResultCode) then
+    RaiseException('Could not run the Secure Pendrive service ' + Action +
+      ' step: ' + SysErrorMessage(ResultCode));
+  if ResultCode <> 0 then
+    RaiseException('Secure Pendrive service ' + Action +
+      ' failed. The application files were left in place.');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RunServiceAction('Install');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RunServiceAction('Remove');
+end;
