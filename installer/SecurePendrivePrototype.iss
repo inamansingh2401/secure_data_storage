@@ -33,6 +33,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe";
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
+[Run]
+Filename: "{app}\SecurePendrivePrototype.exe"; Description: "Launch Safe Vault"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
 [Code]
 function InitializeSetup: Boolean;
 var

@@ -17,7 +17,7 @@ from .engine import Container, ContainerError
 from .arrival import ArrivalCorrelation
 from .device_events import WindowsVolumeFilter
 from .dashboard_ui import Dashboard, Shell, card, content_page, label, MUTED
-from .host_binding import HostBindingStore
+from .host_binding import HostBindingStore, binding_for, removable_volume_guid
 from .session import SessionGuard
 from .service_ipc import ServiceEventServer, running_service_pid
 
@@ -154,6 +154,17 @@ class VaultWindow(QMainWindow):
         self.settings_path = label(str(self.root), 13, MUTED)
         self.settings_path.setWordWrap(True)
         settings_card_layout.addWidget(self.settings_path)
+        settings_card_layout.addWidget(label("Trusted laptop", 20, bold=True))
+        self.settings_host_status = label("Checking host registration", 14, MUTED)
+        settings_card_layout.addWidget(self.settings_host_status)
+        register_button = QPushButton("Register This Laptop")
+        register_button.setObjectName("primary")
+        register_button.clicked.connect(self.register_trusted_host)
+        settings_card_layout.addWidget(register_button)
+        revoke_button = QPushButton("Revoke Trusted Laptop")
+        revoke_button.setObjectName("outline")
+        revoke_button.clicked.connect(self.revoke_trusted_host)
+        settings_card_layout.addWidget(revoke_button)
         lock_button = QPushButton("Lock Vault")
         lock_button.setObjectName("outline")
         lock_button.clicked.connect(self.lock)
@@ -241,6 +252,20 @@ class VaultWindow(QMainWindow):
         self.dashboard.update_data(self.root, manifest, self._last_backup_status)
         self.shell.status_detail.setText(self.root.name)
         self.backup_page_status.setText(self._last_backup_status or "No backup this session")
+        host = self.vault.header.get("host")
+        if isinstance(host, dict):
+            try:
+                bound = any(binding.container_id == self.vault.cid.hex() and
+                            binding.registration_id == host.get("registration_id")
+                            for binding in HostBindingStore().bindings(strict=True))
+                self.settings_host_status.setText(
+                    ("Ready for automatic unlock on reconnect" if running_service_pid() is not None
+                     else "Registered; device service is not running") if bound else
+                    "Registered in vault; local USB binding is missing")
+            except (ContainerError, OSError):
+                self.settings_host_status.setText("Local host binding is unavailable")
+        else:
+            self.settings_host_status.setText("This laptop is not registered")
         while self.version_rows.count():
             item = self.version_rows.takeAt(0)
             if item.widget():
@@ -257,6 +282,49 @@ class VaultWindow(QMainWindow):
         matches = self.files.findItems(name, Qt.MatchFlag.MatchExactly)
         if matches:
             self.files.setCurrentItem(matches[0])
+
+    def _recovery_key(self) -> str | None:
+        value, ok = QInputDialog.getText(self, "Safe Vault recovery key", "Recovery key:",
+                                         QLineEdit.EchoMode.Password)
+        return value if ok else None
+
+    def register_trusted_host(self):
+        try:
+            location = self.root.resolve(strict=True)
+            if not location.drive or removable_volume_guid(location.drive[0]) is None:
+                raise ContainerError("Trusted laptop registration requires a removable USB vault")
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
+            return
+        password = self._password("Confirm current password")
+        if password is None:
+            return
+        recovery = self._recovery_key()
+        if recovery is None:
+            return
+        try:
+            self.vault.register_host(password, recovery)
+            HostBindingStore().save(binding_for(self.vault))
+            self._refresh()
+            QMessageBox.information(self, "Safe Vault", "This laptop is registered. Reconnect the USB vault while Safe Vault is open to test automatic unlock.")
+        except (ContainerError, OSError) as exc:
+            self._refresh()
+            self._error(exc)
+
+    def revoke_trusted_host(self):
+        password = self._password("Confirm current password")
+        if password is None:
+            return
+        recovery = self._recovery_key()
+        if recovery is None:
+            return
+        try:
+            revoked = self.vault.revoke_host(password, recovery)
+            self._refresh()
+            QMessageBox.information(self, "Safe Vault", "Trusted laptop revoked; encrypted files are preserved." if revoked else "Credentials verified; no trusted laptop is registered.")
+        except (ContainerError, OSError) as exc:
+            self._refresh()
+            self._error(exc)
 
     def create_container(self):
         root = QFileDialog.getExistingDirectory(self, "Choose an empty container folder")
