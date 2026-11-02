@@ -38,6 +38,9 @@ QPushButton#outline { border: 1px solid #34435d; border-radius: 10px; padding: 1
 QPushButton#outline:hover { border-color: #2c9dff; }
 QProgressBar { border: 0; border-radius: 7px; background: #394862; height: 14px; }
 QProgressBar::chunk { background: #2c9dff; border-radius: 7px; }
+QLineEdit, QComboBox { border: 1px solid #34435d; border-radius: 10px; background: #101a29; color: #f5f7ff; padding: 9px 12px; font-size: 15px; }
+QLineEdit:focus, QComboBox:focus { border-color: #2c9dff; }
+QComboBox QAbstractItemView { background: #172131; color: #f5f7ff; selection-background-color: #1b65cf; }
 QScrollArea { border: 0; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QListWidget { border: 1px solid #34435d; border-radius: 12px; background: #101a29; padding: 10px; }
@@ -372,7 +375,8 @@ class Dashboard(QWidget):
         host.addWidget(scroll)
         heading = QHBoxLayout()
         words = QVBoxLayout()
-        words.addWidget(label("Welcome Back", 36, bold=True))
+        self.welcome = label("Welcome Back", 36, bold=True)
+        words.addWidget(self.welcome)
         words.addWidget(label("Your secure storage is ready", 19, MUTED))
         heading.addLayout(words)
         heading.addStretch()
@@ -442,7 +446,9 @@ class Dashboard(QWidget):
         layout.addWidget(files)
         layout.addStretch()
 
-    def update_data(self, root: Path, manifest: dict, backup_status: str | None):
+    def update_data(self, root: Path, manifest: dict, backup_status: str | None,
+                    display_name: str | None = None):
+        self.welcome.setText(f"Welcome back, {display_name}!" if display_name else "Welcome Back")
         entries = manifest.get("files", {})
         used = sum(max(0, entry.get("current", {}).get("size", 0)) for entry in entries.values())
         try:

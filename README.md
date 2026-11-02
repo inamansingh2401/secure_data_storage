@@ -7,9 +7,11 @@ The current code is an **experimental storage prototype with a Safe Vault deskto
 
 ## Download the Windows prototype
 
-[Download Safe Vault Prototype installer (.exe)](https://github.com/inamansingh2401/secure_data_storage/raw/refs/heads/main/downloads/SafeVaultPrototype-Setup-0.1.0.exe) · [SHA-256 checksum](downloads/SafeVaultPrototype-Setup-0.1.0.exe.sha256)
+[Download Safe Vault Prototype installer (.exe)](https://github.com/inamansingh2401/secure_data_storage/raw/refs/heads/main/downloads/SafeVaultPrototype-Setup-0.1.1.exe) · [SHA-256 checksum](downloads/SafeVaultPrototype-Setup-0.1.1.exe.sha256)
 
 This unsigned development installer contains the desktop application and Windows device service. Windows may show a security warning. Keep antivirus and Windows Defender enabled while testing, and use only a disposable vault until the project has been security-reviewed. The installer requires administrator permission; the newest package has passed build and frozen executable checks, but installation of this exact build has not yet been verified on a machine.
+
+Version 0.1.1 shows mounted removable drives at startup. A drive with one vault at its root or in a direct child folder shows a login screen; a drive with no detected vault offers sign up, creates `SafeVault` without formatting the drive, shows the recovery key, and attempts to register the current Windows laptop for automatic unlock. The user's name is stored inside the encrypted vault. A drive with multiple visible vaults or a nonempty `SafeVault` folder is not initialized automatically. The scan does not search deeper folders, so the existing-vault picker remains available for older layouts. To install this build over the earlier prototype, uninstall the earlier version first; the development installer does not yet perform upgrades in place.
 
 Install with Python 3.11 or newer:
 
