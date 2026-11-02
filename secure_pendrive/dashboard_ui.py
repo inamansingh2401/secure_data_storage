@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QScrollArea, QStackedWidget,
@@ -165,6 +165,18 @@ class Shield(QWidget):
 
 
 class Sidebar(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._wave_phase = 0.0
+        self._wave_timer = QTimer(self)
+        self._wave_timer.setInterval(36)
+        self._wave_timer.timeout.connect(self._advance_wave)
+        self._wave_timer.start()
+
+    def _advance_wave(self):
+        self._wave_phase = (self._wave_phase + 0.004) % 1.18
+        self.update()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -174,19 +186,40 @@ class Sidebar(QWidget):
         bg.setColorAt(1, QColor("#0e1c32"))
         painter.fillRect(self.rect(), bg)
         h, w = self.height(), self.width()
-        glow = QPainterPath()
-        glow.moveTo(0, h)
-        glow.lineTo(0, h - 122)
-        glow.cubicTo(w * .25, h - 165, w * .42, h - 150, w * .60, h - 245)
-        glow.cubicTo(w * .78, h - 325, w * .91, h - 310, w, h - 366)
-        glow.lineTo(w, h)
-        grad = QLinearGradient(0, h - 310, w, h)
-        grad.setColorAt(0, QColor(14, 74, 163, 190))
-        grad.setColorAt(0.55, QColor(21, 105, 226, 115))
-        grad.setColorAt(1, QColor(13, 31, 55, 70))
-        painter.fillPath(glow, grad)
-        painter.setPen(QPen(QColor(37, 139, 255, 75), 2))
-        painter.drawPath(glow)
+        wave = QPainterPath()
+        wave.moveTo(0, h * .85)
+        wave.cubicTo(w * .18, h * .78, w * .38, h * .83, w * .59, h * .72)
+        wave.cubicTo(w * .77, h * .63, w * .88, h * .66, w, h * .60)
+        below = QPainterPath(wave)
+        below.lineTo(w, h)
+        below.lineTo(0, h)
+        below.closeSubpath()
+        wash = QLinearGradient(0, h * .78, w, h * .78)
+        wash.setColorAt(0, QColor(22, 93, 194, 76))
+        wash.setColorAt(.52, QColor(24, 83, 174, 48))
+        wash.setColorAt(1, QColor(14, 38, 76, 12))
+        painter.fillPath(below, wash)
+        for width, alpha in ((26, 13), (13, 24), (5, 58), (1.5, 98)):
+            painter.setPen(QPen(QColor(43, 143, 255, alpha), width,
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPath(wave)
+        pulse = QPainterPath()
+        for step in range(32):
+            position = self._wave_phase + step * .0038
+            if position > 1:
+                break
+            point = wave.pointAtPercent(position)
+            if pulse.isEmpty():
+                pulse.moveTo(point)
+            else:
+                pulse.lineTo(point)
+        if not pulse.isEmpty():
+            for width, color in ((22, QColor(22, 137, 255, 28)),
+                                 (10, QColor(34, 157, 255, 63)),
+                                 (2.5, QColor(86, 185, 255, 185))):
+                painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawPath(pulse)
 
 
 class TitleBar(QFrame):
