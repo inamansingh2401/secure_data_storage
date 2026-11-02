@@ -1,6 +1,6 @@
 ; Development installer. Signing and admin-bypass-resistant uninstall remain release gates.
 #define AppName "Safe Vault Prototype"
-#define AppVersion "0.1.2"
+#define AppVersion "0.1.3"
 #define SourceDir "..\dist\SecurePendrivePrototype"
 #define ServiceDir "..\dist\SecurePendrivePrototypeService"
 
@@ -8,6 +8,7 @@
 AppId={{6BCE6DF2-43A5-4C8D-A2E7-7BC759B5CA96}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher=Safe Vault
 DefaultDirName={commonpf64}\SecurePendrivePrototype
 DefaultGroupName={#AppName}
 OutputDir=..\dist
@@ -20,6 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 DisableDirPage=yes
 UsePreviousAppDir=no
 UninstallDisplayIcon={app}\SecurePendrivePrototype.exe
+SetupIconFile=..\assets\safe_vault.ico
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -27,8 +29,8 @@ Source: "{#ServiceDir}\*"; DestDir: "{app}\service"; Flags: ignoreversion recurs
 Source: "service_lifecycle.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"; Tasks: desktopicon
+Name: "{group}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"; IconFilename: "{app}\SecurePendrivePrototype.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SecurePendrivePrototype.exe"; IconFilename: "{app}\SecurePendrivePrototype.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"

@@ -9,7 +9,7 @@ a = Analysis(
     [str(project_root / "run_desktop.py")],
     pathex=[str(project_root)],
     binaries=[],
-    datas=[],
+    datas=[(str(project_root / "assets" / "safe_vault.ico"), "assets")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -25,6 +25,7 @@ a = Analysis(
 a.binaries = [item for item in a.binaries if Path(item[0]).name.lower() not in {"icuuc.dll", "icudt78.dll"}]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SecurePendrivePrototype",
-          debug=False, strip=False, upx=False, console=False)
+          debug=False, strip=False, upx=False, console=False,
+          icon=str(project_root / "assets" / "safe_vault.ico"))
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False,
                name="SecurePendrivePrototype")

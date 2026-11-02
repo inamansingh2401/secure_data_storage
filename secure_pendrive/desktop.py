@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hmac
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
     QListWidget, QMainWindow, QMessageBox, QPushButton, QRadioButton, QStackedWidget,
@@ -799,8 +800,14 @@ class VaultWindow(QMainWindow):
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SafeVault.Prototype")
     app = QApplication(sys.argv)
+    icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    icon = QIcon(str(icon_root / "assets" / "safe_vault.ico"))
+    app.setWindowIcon(icon)
     window = VaultWindow()
+    window.setWindowIcon(icon)
     window.show()
     return app.exec()
 

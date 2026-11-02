@@ -77,10 +77,13 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         assert window.vault is not None
         opened = window.vault
         click("□")
+        app.processEvents()
         assert window.isMaximized()
         click("□")
+        app.processEvents()
         assert not window.isMaximized()
         click("−")
+        app.processEvents()
         assert window.isMinimized()
         window.showNormal()
         click("×")
