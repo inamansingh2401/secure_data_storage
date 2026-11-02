@@ -675,8 +675,8 @@ class Container:
     def register_host(self, current_password: str, recovery: str) -> dict[str, str]:
         """Register or replace the one trusted host after checking both credentials.
 
-        This prepares the CNG proof and host MEK envelope. It does not enable
-        automatic unlock; that path requires the future authenticated service.
+        This prepares the CNG proof and host MEK envelope for the installed
+        device-notification service and desktop arrival path.
         """
         from .host_secret import HostSecretStore
         from .host_signing import CngSigningKey, key_name
@@ -737,6 +737,57 @@ class Container:
                         signing_key.delete()
                     except ContainerError:
                         pass
+            if password_view is not None:
+                password_view.close()
+            if recovery_view is not None:
+                recovery_view.close()
+
+    @_writer
+    def revoke_host(self, current_password: str, recovery: str) -> bool:
+        """Remove the current host from this vault after checking both credentials.
+
+        Copied older vault snapshots can still contain the former registration.
+        """
+        from .host_binding import HostBindingStore
+        from .host_secret import HostSecretStore
+        from .host_signing import CngSigningKey, key_name
+
+        password_view = recovery_view = None
+        try:
+            password_view = Container.unlock(self.root, password=current_password)
+            recovery_view = Container.unlock(self.root, recovery=recovery)
+            if (not hmac.compare_digest(password_view.mek, self.mek) or
+                    not hmac.compare_digest(recovery_view.mek, self.mek)):
+                raise ContainerError("Credentials do not match this container")
+            header = dict(password_view.header)
+            old_host = header.pop("host", None)
+            if old_host is None:
+                return False
+            old_id = bytes.fromhex(_host_identity(old_host)["registration_id"])
+            params = header["kdf"]
+            aad = _credential_aad(header)
+            header["password"] = _seal(_password_key(current_password, _un64(params["salt"])),
+                                       self.cid, "password", self.mek, _encode(params) + aad)
+            header["recovery"] = _seal(_recovery_bytes(recovery), self.cid, "recovery", self.mek, aad)
+            _set_header_auth(header, self.mek, self.cid)
+            _atomic(self.root / "header.json", _encode(header))
+            self.header = header
+            try:
+                HostBindingStore().delete(self.cid.hex())
+            except (ContainerError, OSError):
+                pass
+            try:
+                HostSecretStore().delete(self.cid, old_id)
+            except (ContainerError, OSError):
+                pass
+            try:
+                CngSigningKey(key_name(self.cid, old_id)).delete()
+            except ContainerError:
+                pass
+            # The current header no longer accepts this host. Old offline
+            # copies can still authorize it even when local cleanup succeeds.
+            return True
+        finally:
             if password_view is not None:
                 password_view.close()
             if recovery_view is not None:

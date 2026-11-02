@@ -14,4 +14,11 @@ def self_test() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(self_test() if "--self-test" in sys.argv else main())
+    if sys.argv[1:] == ["--self-test"]:
+        raise SystemExit(self_test())
+    if sys.argv[1:] in (["--authorize-uninstall"],
+                        ["--authorize-uninstall", "--noninteractive"]):
+        from secure_pendrive.uninstall_guard import authorize_uninstall
+
+        raise SystemExit(authorize_uninstall(noninteractive="--noninteractive" in sys.argv))
+    raise SystemExit(main())

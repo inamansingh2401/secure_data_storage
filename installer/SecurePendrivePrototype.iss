@@ -1,4 +1,4 @@
-; Development installer. Signing and credential-gated uninstall are release gates.
+; Development installer. Signing and admin-bypass-resistant uninstall remain release gates.
 #define AppName "Secure Pendrive Prototype"
 #define AppVersion "0.1.0"
 #define SourceDir "..\dist\SecurePendrivePrototype"
@@ -70,6 +70,22 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     RunServiceAction('Install');
+end;
+
+function InitializeUninstall: Boolean;
+var
+  ResultCode: Integer;
+  Parameters: String;
+begin
+  Result := False;
+  Parameters := '--authorize-uninstall';
+  if UninstallSilent then
+    Parameters := Parameters + ' --noninteractive';
+  if not Exec(ExpandConstant('{app}\SecurePendrivePrototype.exe'), Parameters,
+    ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated,
+    ResultCode) then
+    RaiseException('Could not launch the Secure Pendrive uninstall authorization.');
+  Result := ResultCode = 0;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

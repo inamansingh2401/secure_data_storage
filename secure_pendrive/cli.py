@@ -13,7 +13,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery",
                     "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version",
-                    "verify", "backup", "restore-backup", "register-host"):
+                    "verify", "backup", "restore-backup", "register-host", "revoke-host"):
         p = sub.add_parser(command)
         p.add_argument("container")
         if command == "import":
@@ -99,6 +99,12 @@ def main(argv=None):
             container.register_host(password, recovery)
             HostBindingStore().save(binding_for(container))
             print("Trusted host registered and bound to this USB volume")
+        elif args.command == "revoke-host":
+            recovery = getpass.getpass("Recovery key: ")
+            if container.revoke_host(password, recovery):
+                print("Trusted host revoked from the current vault state; encrypted files preserved")
+            else:
+                print("Credentials verified; no trusted host is registered")
         return 0
     except (ContainerError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

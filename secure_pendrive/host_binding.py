@@ -159,8 +159,12 @@ class HostBindingStore:
         finally:
             pending.unlink(missing_ok=True)
 
-    def bindings(self) -> list[HostBinding]:
-        if not self.root.is_dir() or self.root.is_symlink():
+    def bindings(self, *, strict: bool = False) -> list[HostBinding]:
+        if self.root.is_symlink():
+            if strict:
+                raise ContainerError("Trusted-host binding directory is a link")
+            return []
+        if not self.root.is_dir():
             return []
         paths = sorted(self.root.glob("*.json"))
         if len(paths) > _MAX_BINDINGS:
@@ -171,8 +175,11 @@ class HostBindingStore:
                 binding = HostBinding.parse(json.loads(_bounded_bytes(path, _MAX_BINDING_BYTES)))
                 if path.name == binding.container_id + ".json":
                     found.append(binding)
+                elif strict:
+                    raise ContainerError("Trusted-host binding identity does not match its filename")
             except (OSError, ValueError, TypeError, ContainerError):
-                continue
+                if strict:
+                    raise ContainerError("Trusted-host binding is damaged")
         return found
 
     def delete(self, container_id: str) -> None:

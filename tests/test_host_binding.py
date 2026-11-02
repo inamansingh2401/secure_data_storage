@@ -72,3 +72,5 @@ def test_binding_store_ignores_corrupt_record(tmp_path):
     store = HostBindingStore(tmp_path)
     (tmp_path / (CID + ".json")).write_bytes(b"x" * 4097)
     assert store.bindings() == []
+    with pytest.raises(ContainerError):
+        store.bindings(strict=True)
