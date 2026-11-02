@@ -1,5 +1,5 @@
 ; Development installer. Signing and admin-bypass-resistant uninstall remain release gates.
-#define AppName "Secure Pendrive Prototype"
+#define AppName "Safe Vault Prototype"
 #define AppVersion "0.1.0"
 #define SourceDir "..\dist\SecurePendrivePrototype"
 #define ServiceDir "..\dist\SecurePendrivePrototypeService"
@@ -41,11 +41,11 @@ begin
   Result := False;
   if not Exec(ExpandConstant('{sys}\sc.exe'), 'query SecurePendrivePrototypeSvc',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    RaiseException('Could not check for an existing Secure Pendrive service.');
+    RaiseException('Could not check for an existing Safe Vault service.');
   if ResultCode = 0 then
-    RaiseException('Remove the previous Secure Pendrive prototype installation before installing this build.');
+    RaiseException('Remove the previous Safe Vault prototype installation before installing this build.');
   if ResultCode <> 1060 then
-    RaiseException('Could not determine whether a Secure Pendrive service already exists.');
+    RaiseException('Could not determine whether a Safe Vault service already exists.');
   Result := True;
 end;
 
@@ -59,10 +59,10 @@ begin
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Parameters, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated,
     ResultCode) then
-    RaiseException('Could not run the Secure Pendrive service ' + Action +
+    RaiseException('Could not run the Safe Vault service ' + Action +
       ' step: ' + SysErrorMessage(ResultCode));
   if ResultCode <> 0 then
-    RaiseException('Secure Pendrive service ' + Action +
+    RaiseException('Safe Vault service ' + Action +
       ' failed. The application files were left in place.');
 end;
 
@@ -84,7 +84,7 @@ begin
   if not Exec(ExpandConstant('{app}\SecurePendrivePrototype.exe'), Parameters,
     ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated,
     ResultCode) then
-    RaiseException('Could not launch the Secure Pendrive uninstall authorization.');
+    RaiseException('Could not launch the Safe Vault uninstall authorization.');
   Result := ResultCode = 0;
 end;
 

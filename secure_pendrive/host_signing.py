@@ -1,7 +1,7 @@
 """Per-user Windows CNG signing key and one-use host challenge primitives.
 
-These primitives are not an automatic-unlock authorization. A future service
-must authenticate its IPC caller and signal a verified device arrival first.
+These primitives are not an automatic-unlock authorization by themselves.
+The desktop also checks the installed service signal and USB arrival.
 """
 
 from __future__ import annotations

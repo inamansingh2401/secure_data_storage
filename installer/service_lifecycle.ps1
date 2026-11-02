@@ -74,8 +74,8 @@ try {
     $smoke = Start-Process -FilePath $serviceExe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
     if ($smoke.ExitCode -ne 0) { throw 'The installed service failed its startup check.' }
     New-Service -Name $serviceName -BinaryPathName ('"' + $serviceExe + '"') `
-        -DisplayName 'Secure Pendrive Prototype Device Service' -StartupType Automatic `
-        -Description 'Signals USB changes to the signed-in Secure Pendrive application.' | Out-Null
+        -DisplayName 'Safe Vault Prototype Device Service' -StartupType Automatic `
+        -Description 'Signals USB changes to the signed-in Safe Vault application.' | Out-Null
     $created = $true
     Assert-OwnedService (Get-InstalledService)
     Start-Service -Name $serviceName -ErrorAction Stop

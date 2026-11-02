@@ -74,3 +74,10 @@ def test_binding_store_ignores_corrupt_record(tmp_path):
     assert store.bindings() == []
     with pytest.raises(ContainerError):
         store.bindings(strict=True)
+
+
+def test_strict_binding_store_rejects_non_directory(tmp_path):
+    path = tmp_path / "host-bindings"
+    path.write_text("not a directory")
+    with pytest.raises(ContainerError):
+        HostBindingStore(path).bindings(strict=True)

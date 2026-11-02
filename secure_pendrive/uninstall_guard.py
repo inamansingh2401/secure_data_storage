@@ -43,7 +43,7 @@ class _CredentialDialog(QDialog):
     def __init__(self, binding: HostBinding, path: Path):
         super().__init__()
         self.binding, self.path = binding, path
-        self.setWindowTitle("Secure Pendrive uninstall")
+        self.setWindowTitle("Safe Vault uninstall")
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"To uninstall, revoke the trusted host for:\n{path}\n"
                                 "Encrypted files on the pendrive will be kept."))
@@ -66,7 +66,7 @@ class _CredentialDialog(QDialog):
         try:
             revoke_bound_host(self.binding, self.path, password, recovery)
         except (ContainerError, OSError) as exc:
-            QMessageBox.warning(self, "Secure Pendrive", str(exc))
+            QMessageBox.warning(self, "Safe Vault", str(exc))
         else:
             self.accept()
         finally:
@@ -81,6 +81,8 @@ def authorize_uninstall(*, noninteractive: bool = False) -> int:
         secrets = HostSecretStore().root
         if secrets.is_symlink():
             raise ContainerError("Trusted-host secret directory is a link")
+        if secrets.exists() and not secrets.is_dir():
+            raise ContainerError("Trusted-host secret directory is damaged")
         secret_files = set(secrets.glob("*.dpapi")) if secrets.is_dir() else set()
         expected = {secrets / f"{binding.container_id}-{binding.registration_id}.dpapi"
                     for binding in bindings}
@@ -95,7 +97,7 @@ def authorize_uninstall(*, noninteractive: bool = False) -> int:
         return 0
     except (ContainerError, OSError) as exc:
         if not noninteractive:
-            QMessageBox.warning(None, "Secure Pendrive uninstall", str(exc))
+            QMessageBox.warning(None, "Safe Vault uninstall", str(exc))
         return 1
 
 

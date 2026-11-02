@@ -165,6 +165,8 @@ class HostBindingStore:
                 raise ContainerError("Trusted-host binding directory is a link")
             return []
         if not self.root.is_dir():
+            if strict and self.root.exists():
+                raise ContainerError("Trusted-host binding directory is damaged")
             return []
         paths = sorted(self.root.glob("*.json"))
         if len(paths) > _MAX_BINDINGS:

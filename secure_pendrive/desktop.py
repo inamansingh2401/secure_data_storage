@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import hmac
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QMainWindow, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
+    QListWidget, QMainWindow, QMessageBox, QPushButton,
 )
 
 from .engine import Container, ContainerError
 from .arrival import ArrivalCorrelation
 from .device_events import WindowsVolumeFilter
+from .dashboard_ui import Dashboard, Shell, card, content_page, label, MUTED
 from .host_binding import HostBindingStore
 from .session import SessionGuard
 from .service_ipc import ServiceEventServer, running_service_pid
@@ -23,13 +25,16 @@ from .service_ipc import ServiceEventServer, running_service_pid
 class VaultWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Secure Pendrive V1 — Prototype")
-        self.resize(760, 520)
+        self.setWindowTitle("Safe Vault")
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.resize(1400, 850)
+        self.setMinimumSize(1000, 680)
         self.vault: Container | None = None
         self.root: Path | None = None
         self.guard: SessionGuard | None = None
         self.auto_unlocked = False
         self.auto_service_pid: int | None = None
+        self._last_backup_status: str | None = None
         self.arrivals = ArrivalCorrelation()
         self.timer = QTimer(self)
         self.timer.setInterval(5 * 60 * 1000)
@@ -55,35 +60,110 @@ class VaultWindow(QMainWindow):
         return value if ok else None
 
     def _error(self, exc: Exception):
-        QMessageBox.warning(self, "Secure Pendrive", str(exc))
+        QMessageBox.warning(self, "Safe Vault", str(exc))
 
     def _show_locked(self):
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.addWidget(QLabel("Secure Pendrive V1 — experimental desktop app"))
-        layout.addWidget(QLabel("Do not use this prototype for valuable data."))
-        for label, action in (("Create container", self.create_container), ("Open container", self.open_container)):
-            button = QPushButton(label)
-            button.clicked.connect(action)
-            layout.addWidget(button)
-        layout.addStretch()
-        self.setCentralWidget(panel)
-
-    def _show_open(self):
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.addWidget(QLabel(f"Unlocked: {self.root}"))
+        shell = Shell(self, connected=False)
+        page, layout = content_page()
+        layout.addWidget(label("Welcome Back", 36, bold=True))
+        layout.addWidget(label("Open your secure storage to continue", 17, MUTED))
+        layout.addSpacing(32)
+        panel, panel_layout = card()
+        panel_layout.addWidget(label("Your vault is locked", 22, bold=True))
+        panel_layout.addWidget(label("Choose a vault to unlock, or create a new one.", 14, MUTED))
+        panel_layout.addSpacing(14)
         actions = QHBoxLayout()
-        for label, action in (("Import", self.import_file), ("Export", self.export_file),
-                              ("New folder", self.new_folder), ("Move to Recycle Bin", self.trash_file),
-                              ("Backup", self.backup), ("Lock", self.lock)):
-            button = QPushButton(label)
+        for text, action in (("Open container", self.open_container), ("Create container", self.create_container)):
+            button = QPushButton(text)
+            button.setObjectName("primary" if text == "Open container" else "outline")
             button.clicked.connect(action)
             actions.addWidget(button)
-        layout.addLayout(actions)
+        actions.addStretch()
+        panel_layout.addLayout(actions)
+        layout.addWidget(panel)
+        layout.addStretch()
+        shell.add_page("Dashboard", page)
+        for title in (name for _, name in shell.NAV if name != "Dashboard"):
+            shell.nav_buttons[title].setEnabled(False)
+        shell.show_page("Dashboard")
+        self.shell = shell
+        self.setCentralWidget(shell)
+
+    def _show_open(self):
+        shell = Shell(self, connected=True)
+        self.dashboard = Dashboard(lambda: shell.show_page("My Files"), self._open_file_in_list)
+        shell.add_page("Dashboard", self.dashboard)
+        files_page, files_layout = content_page()
+        files_layout.addWidget(label("My Files", 28, bold=True))
+        files_layout.addWidget(label("Manage encrypted files inside this vault", 16, MUTED))
+        files_layout.addSpacing(23)
+        actions = QHBoxLayout()
+        for text, action in (("Import File", self.import_file), ("Export", self.export_file),
+                             ("New Folder", self.new_folder), ("Move to Recycle Bin", self.trash_file)):
+            button = QPushButton(text)
+            button.setObjectName("primary" if text == "Import File" else "outline")
+            button.clicked.connect(action)
+            actions.addWidget(button)
+        actions.addStretch()
+        files_layout.addLayout(actions)
+        files_layout.addSpacing(18)
         self.files = QListWidget()
-        layout.addWidget(self.files)
-        self.setCentralWidget(panel)
+        files_layout.addWidget(self.files, 1)
+        shell.add_page("My Files", files_page)
+
+        versions_page, versions_layout = content_page()
+        versions_layout.addWidget(label("Versions", 28, bold=True))
+        versions_layout.addWidget(label("Saved versions for files in this vault", 16, MUTED))
+        versions_layout.addSpacing(25)
+        versions_card, self.version_rows = card()
+        versions_layout.addWidget(versions_card)
+        versions_layout.addStretch()
+        shell.add_page("Versions", versions_page)
+
+        backup_page, backup_layout = content_page()
+        backup_layout.addWidget(label("Backup & Recovery", 28, bold=True))
+        backup_layout.addWidget(label("Create a verified encrypted backup", 16, MUTED))
+        backup_layout.addSpacing(25)
+        backup_card, backup_card_layout = card()
+        backup_card_layout.addWidget(label("Manual backup", 20, bold=True))
+        backup_card_layout.addWidget(label("Automatic scheduling is not configured in this prototype.", 14, MUTED))
+        self.backup_page_status = label("No backup this session", 14, MUTED)
+        backup_card_layout.addWidget(self.backup_page_status)
+        backup_button = QPushButton("Create Backup")
+        backup_button.setObjectName("primary")
+        backup_button.clicked.connect(self.backup)
+        backup_card_layout.addWidget(backup_button)
+        backup_layout.addWidget(backup_card)
+        backup_layout.addStretch()
+        shell.add_page("Backup & Recovery", backup_page)
+
+        activity_page, activity_layout = content_page()
+        activity_layout.addWidget(label("Activity Logs", 28, bold=True))
+        activity_layout.addSpacing(25)
+        activity_card, activity_card_layout = card()
+        activity_card_layout.addWidget(label("Activity history is not available in this prototype.", 15, MUTED))
+        activity_layout.addWidget(activity_card)
+        activity_layout.addStretch()
+        shell.add_page("Activity Logs", activity_page)
+
+        settings_page, settings_layout = content_page()
+        settings_layout.addWidget(label("Settings", 28, bold=True))
+        settings_layout.addSpacing(25)
+        settings_card, settings_card_layout = card()
+        settings_card_layout.addWidget(label("Vault", 20, bold=True))
+        self.settings_path = label(str(self.root), 13, MUTED)
+        self.settings_path.setWordWrap(True)
+        settings_card_layout.addWidget(self.settings_path)
+        lock_button = QPushButton("Lock Vault")
+        lock_button.setObjectName("outline")
+        lock_button.clicked.connect(self.lock)
+        settings_card_layout.addWidget(lock_button)
+        settings_layout.addWidget(settings_card)
+        settings_layout.addStretch()
+        shell.add_page("Settings", settings_page)
+        shell.show_page("Dashboard")
+        self.shell = shell
+        self.setCentralWidget(shell)
         self._refresh()
         self.timer.start()
         self.device_timer.start()
@@ -91,11 +171,11 @@ class VaultWindow(QMainWindow):
     def _check_container(self):
         if self.auto_unlocked and running_service_pid() != self.auto_service_pid:
             self.lock()
-            QMessageBox.warning(self, "Secure Pendrive", "Trusted-host service stopped. Session locked.")
+            QMessageBox.warning(self, "Safe Vault", "Trusted-host service stopped. Session locked.")
             return
         if self.guard is not None and not self.guard.check():
             self.lock()
-            QMessageBox.warning(self, "Secure Pendrive", "Container disconnected or changed. Session locked.")
+            QMessageBox.warning(self, "Safe Vault", "Container disconnected or changed. Session locked.")
 
     def _on_volume_event(self, action: str, drives: frozenset[str]):
         for drive in self.arrivals.volume_event(action, drives):
@@ -149,14 +229,34 @@ class VaultWindow(QMainWindow):
     def _finish_volume_lock(self):
         if self.vault is not None:
             self.lock()
-            QMessageBox.warning(self, "Secure Pendrive", "Container drive removed. Session locked.")
+            QMessageBox.warning(self, "Safe Vault", "Container drive removed. Session locked.")
 
     def _refresh(self):
+        manifest = self.vault._manifest()
         self.files.clear()
-        for folder in self.vault.list_folders():
+        for folder in sorted(manifest.get("folders", [])):
             self.files.addItem(folder + "/")
-        for name in self.vault.list_files():
+        for name in sorted(manifest["files"]):
             self.files.addItem(name)
+        self.dashboard.update_data(self.root, manifest, self._last_backup_status)
+        self.shell.status_detail.setText(self.root.name)
+        self.backup_page_status.setText(self._last_backup_status or "No backup this session")
+        while self.version_rows.count():
+            item = self.version_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not manifest["files"]:
+            self.version_rows.addWidget(label("No files or saved versions yet.", 14, MUTED))
+        else:
+            for name, entry in sorted(manifest["files"].items()):
+                count = len(entry.get("history", [])) + 1
+                self.version_rows.addWidget(label(f"{name}   ·   {count} version{'s' if count != 1 else ''}", 14))
+
+    def _open_file_in_list(self, name: str):
+        self.shell.show_page("My Files")
+        matches = self.files.findItems(name, Qt.MatchFlag.MatchExactly)
+        if matches:
+            self.files.setCurrentItem(matches[0])
 
     def create_container(self):
         root = QFileDialog.getExistingDirectory(self, "Choose an empty container folder")
@@ -235,7 +335,7 @@ class VaultWindow(QMainWindow):
             if not hmac.compare_digest(checked.mek, self.vault.mek):
                 raise ContainerError("Wrong current password")
             self.vault.read_file(name, destination)
-            QMessageBox.information(self, "Secure Pendrive", "Export completed")
+            QMessageBox.information(self, "Safe Vault", "Export completed")
         except ContainerError as exc:
             self._error(exc)
         finally:
@@ -267,7 +367,9 @@ class VaultWindow(QMainWindow):
             path = Path(destination) / (self.root.name + ".backup")
             try:
                 self.vault.create_backup(path)
-                QMessageBox.information(self, "Secure Pendrive", f"Verified backup created at {path}")
+                self._last_backup_status = "Today, " + datetime.now().strftime("%I:%M %p").lstrip("0")
+                self._refresh()
+                QMessageBox.information(self, "Safe Vault", f"Verified backup created at {path}")
             except (ContainerError, OSError) as exc:
                 self._error(exc)
 
@@ -281,6 +383,7 @@ class VaultWindow(QMainWindow):
         self.guard = None
         self.auto_unlocked = False
         self.auto_service_pid = None
+        self._last_backup_status = None
         self._show_locked()
 
 

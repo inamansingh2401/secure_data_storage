@@ -1,7 +1,7 @@
-"""Current-user DPAPI storage for a future trusted-host unlock secret.
+"""Current-user DPAPI storage for the trusted-host unlock secret.
 
-This module does not authorize automatic unlock. The service and CNG signing
-challenge must be implemented before callers may use the stored secret.
+This module does not authorize automatic unlock by itself. The desktop also
+requires a device arrival signal and a one-use CNG signing challenge.
 """
 
 from __future__ import annotations
@@ -141,3 +141,24 @@ class HostSecretStore:
 
     def delete(self, container_id: bytes, registration_id: bytes) -> None:
         self._path(container_id, registration_id).unlink(missing_ok=True)
+
+    def registration_ids(self, container_id: bytes) -> list[bytes]:
+        _context(container_id, bytes(16))
+        if self.root.is_symlink() or (self.root.exists() and not self.root.is_dir()):
+            raise ContainerError("Trusted-host secret directory is damaged")
+        if not self.root.is_dir():
+            return []
+        matches = sorted(self.root.glob(container_id.hex() + "-*.dpapi"))
+        if len(matches) > 32:
+            raise ContainerError("Too many trusted-host credentials")
+        identifiers = []
+        for path in matches:
+            suffix = path.name[len(container_id.hex()) + 1:-6]
+            try:
+                candidate = bytes.fromhex(suffix)
+            except ValueError as exc:
+                raise ContainerError("Invalid trusted-host credential filename") from exc
+            if len(candidate) != 16 or path.is_symlink():
+                raise ContainerError("Invalid trusted-host credential filename")
+            identifiers.append(candidate)
+        return identifiers

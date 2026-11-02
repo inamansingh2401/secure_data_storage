@@ -761,32 +761,39 @@ class Container:
                 raise ContainerError("Credentials do not match this container")
             header = dict(password_view.header)
             old_host = header.pop("host", None)
-            if old_host is None:
-                return False
-            old_id = bytes.fromhex(_host_identity(old_host)["registration_id"])
-            params = header["kdf"]
-            aad = _credential_aad(header)
-            header["password"] = _seal(_password_key(current_password, _un64(params["salt"])),
-                                       self.cid, "password", self.mek, _encode(params) + aad)
-            header["recovery"] = _seal(_recovery_bytes(recovery), self.cid, "recovery", self.mek, aad)
-            _set_header_auth(header, self.mek, self.cid)
-            _atomic(self.root / "header.json", _encode(header))
-            self.header = header
+            old_id = bytes.fromhex(_host_identity(old_host)["registration_id"]) if old_host else None
+            if old_id is not None:
+                params = header["kdf"]
+                aad = _credential_aad(header)
+                header["password"] = _seal(_password_key(current_password, _un64(params["salt"])),
+                                           self.cid, "password", self.mek, _encode(params) + aad)
+                header["recovery"] = _seal(_recovery_bytes(recovery), self.cid, "recovery", self.mek, aad)
+                _set_header_auth(header, self.mek, self.cid)
+                _atomic(self.root / "header.json", _encode(header))
+                self.header = header
+            store = HostSecretStore()
+            local_ids = set(store.registration_ids(self.cid))
+            if old_id is not None:
+                local_ids.add(old_id)
+            cleanup_failed = False
             try:
                 HostBindingStore().delete(self.cid.hex())
             except (ContainerError, OSError):
-                pass
-            try:
-                HostSecretStore().delete(self.cid, old_id)
-            except (ContainerError, OSError):
-                pass
-            try:
-                CngSigningKey(key_name(self.cid, old_id)).delete()
-            except ContainerError:
-                pass
-            # The current header no longer accepts this host. Old offline
-            # copies can still authorize it even when local cleanup succeeds.
-            return True
+                cleanup_failed = True
+            for registration_id in local_ids:
+                try:
+                    store.delete(self.cid, registration_id)
+                except (ContainerError, OSError):
+                    cleanup_failed = True
+                try:
+                    CngSigningKey(key_name(self.cid, registration_id)).delete()
+                except ContainerError:
+                    pass
+            if cleanup_failed:
+                raise ContainerError("Host revoked in the current vault, but local cleanup failed; retry revoke-host")
+            # Old offline copies can still authorize the host if its secret
+            # and signing key were copied before local cleanup.
+            return old_id is not None
         finally:
             if password_view is not None:
                 password_view.close()

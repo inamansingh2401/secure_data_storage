@@ -61,3 +61,38 @@ def test_revocation_requires_both_credentials_and_preserves_vault(tmp_path, monk
             CngSigningKey(key_name(vault.cid, registration_id)).delete()
         except ContainerError:
             pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows CNG and DPAPI only")
+def test_revocation_can_retry_local_cleanup_after_header_commit(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "profile"))
+    vault, recovery = Container.create(tmp_path / "vault", "correct horse")
+    registration = vault.register_host("correct horse", recovery)
+    registration_id = bytes.fromhex(registration["registration_id"])
+    real_delete = HostSecretStore.delete
+    calls = 0
+
+    def fail_once(self, cid, rid):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("simulated local cleanup failure")
+        return real_delete(self, cid, rid)
+
+    monkeypatch.setattr(HostSecretStore, "delete", fail_once)
+    try:
+        with pytest.raises(ContainerError, match="local cleanup failed"):
+            vault.revoke_host("correct horse", recovery)
+        opened = Container.unlock(vault.root, password="correct horse")
+        assert "host" not in opened.header
+        opened.close()
+        assert HostSecretStore().registration_ids(vault.cid) == [registration_id]
+        assert vault.revoke_host("correct horse", recovery) is False
+        assert HostSecretStore().registration_ids(vault.cid) == []
+    finally:
+        vault.close()
+        real_delete(HostSecretStore(), vault.cid, registration_id)
+        try:
+            CngSigningKey(key_name(vault.cid, registration_id)).delete()
+        except ContainerError:
+            pass
