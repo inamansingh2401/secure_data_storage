@@ -93,3 +93,43 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         app.removeNativeEventFilter(window.volume_filter)
         app.removeEventFilter(window)
         window.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop flow")
+def test_trusted_device_button_opens_matching_vault(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+
+    from secure_pendrive import desktop
+    from secure_pendrive.engine import Container
+
+    vault, _ = Container.create(tmp_path / "SafeVault", "correct horse")
+    cid = vault.cid.hex()
+    vault.close()
+    registration = "a" * 32
+    class Binding:
+        container_id = cid
+        registration_id = registration
+        def path_on_drive(self, _letter):
+            return tmp_path / "SafeVault"
+    def open_registered(_cls, path):
+        opened = Container.unlock(path, password="correct horse")
+        opened.header["host"] = {"registration_id": registration}
+        return opened
+    monkeypatch.setattr(desktop, "removable_drives", lambda: (tmp_path,))
+    monkeypatch.setattr(desktop, "running_service_pid", lambda: 123)
+    monkeypatch.setattr(desktop.HostBindingStore, "bindings", lambda *args, **kwargs: [Binding()])
+    monkeypatch.setattr(Container, "_unlock_registered_host", classmethod(open_registered))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    app = QApplication.instance() or QApplication([])
+    window = desktop.VaultWindow()
+    window.service_events.available = True
+    try:
+        button = next(button for button in window.shell.findChildren(QPushButton)
+                      if button.text().startswith("▣  Device Binding"))
+        button.click()
+        assert window.vault is not None
+        assert window.auto_unlocked
+        assert window.auto_service_pid == 123
+    finally:
+        window.lock()
+        window.close()
