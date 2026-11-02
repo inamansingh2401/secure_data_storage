@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -31,6 +31,11 @@ QPushButton#navButton { border-radius: 13px; color: #f1f4ff; padding: 10px 19px;
 QPushButton#navButton:hover { background: #1c2d45; color: white; }
 QPushButton#navButton[active="true"] { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #102d5c,stop:1 #1b65cf); border-left: 4px solid #35a8ff; }
 QFrame#card { border: 1px solid #34435d; border-radius: 18px; background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #1a2536,stop:1 #111b2a); }
+QFrame#authCard { border: 1px solid #26364c; border-radius: 14px; background: #0d1622; }
+QRadioButton#authChoice { border: 1px solid #26364c; border-radius: 12px; background: #101a29; padding: 12px; font-size: 16px; }
+QRadioButton#authChoice:checked { border-color: #328efa; background: #14233a; }
+QPushButton#authDevice { border: 1px solid #26364c; border-radius: 12px; background: #101a29; padding: 12px; text-align: left; font-size: 15px; }
+QPushButton#authDevice:hover { border-color: #328efa; }
 QFrame#statusCard { border: 1px solid #34435d; border-radius: 16px; background: rgba(14,22,35,175); }
 QPushButton#primary { background: #1768ce; border-radius: 10px; padding: 10px 16px; font-weight: 600; text-align: center; }
 QPushButton#primary:hover { background: #2586ed; color: white; }
@@ -121,6 +126,10 @@ def make_icon(kind: str, size: int = 32, color: str = MUTED) -> QIcon:
         path.lineTo(39, 14); path.lineTo(39, 43); path.lineTo(10, 43)
         path.closeSubpath(); painter.drawPath(path)
         painter.drawLine(30, 5, 30, 14); painter.drawLine(30, 14, 39, 14)
+    elif kind == "camera":
+        painter.drawRoundedRect(5, 14, 38, 27, 4, 4)
+        painter.drawRect(12, 8, 12, 6)
+        painter.drawEllipse(18, 20, 13, 13)
     painter.end()
     return QIcon(canvas)
 
@@ -262,6 +271,36 @@ class TitleBar(QFrame):
         self._drag = None
 
 
+class AuthShell(QWidget):
+    """Centered, scrollable entry surface shared by login and first setup."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.setObjectName("appRoot")
+        self.setStyleSheet(STYLE)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(TitleBar(window))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        host = QWidget()
+        host.setObjectName("pageContent")
+        row = QHBoxLayout(host)
+        row.setContentsMargins(20, 8, 20, 24)
+        row.addStretch(1)
+        panel = QFrame()
+        panel.setObjectName("authCard")
+        panel.setMaximumWidth(660)
+        self.content = QVBoxLayout(panel)
+        self.content.setContentsMargins(54, 24, 54, 30)
+        self.content.setSpacing(9)
+        row.addWidget(panel, 2, Qt.AlignmentFlag.AlignTop)
+        row.addStretch(1)
+        scroll.setWidget(host)
+        outer.addWidget(scroll)
+
+
 class Shell(QWidget):
     NAV = (("home", "Dashboard"), ("files", "My Files"), ("versions", "Versions"),
            ("backup", "Backup & Recovery"), ("activity", "Activity Logs"),
@@ -291,7 +330,8 @@ class Shell(QWidget):
         brand.addWidget(Shield(76))
         words = QVBoxLayout()
         words.setSpacing(0)
-        words.addWidget(label("Safe Vault", 22, bold=True))
+        self.brand_label = label("Safe Vault", 22, bold=True)
+        words.addWidget(self.brand_label)
         words.addWidget(label("Secure Storage", 13, MUTED))
         brand.addLayout(words)
         brand.addStretch()
@@ -384,6 +424,8 @@ class Dashboard(QWidget):
         bell.setIcon(make_icon("bell", 31))
         bell.setIconSize(QSize(31, 31))
         bell.setToolTip("Notifications are not available in this prototype")
+        bell.clicked.connect(lambda: QMessageBox.information(
+            self, "Safe Vault notifications", "Notifications are not available in this prototype."))
         bell.setFixedSize(62, 62)
         bell.setStyleSheet("border:1px solid #303d53;border-radius:18px;background:#172131;font-size:29px;text-align:center;")
         heading.addWidget(bell)

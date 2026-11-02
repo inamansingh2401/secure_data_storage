@@ -22,7 +22,8 @@ def test_discovery_preserves_existing_drive_contents(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop flow")
 def test_usb_setup_then_login(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 
     from secure_pendrive import desktop
     from secure_pendrive.engine import Container
@@ -31,24 +32,103 @@ def test_usb_setup_then_login(tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QMessageBox, "exec", lambda *args: QMessageBox.StandardButton.Ok)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: QMessageBox.StandardButton.Ok)
+    shown_recovery = []
+    original_informative = QMessageBox.setInformativeText
+    def capture_recovery(box, value):
+        shown_recovery.append(value)
+        original_informative(box, value)
+    monkeypatch.setattr(QMessageBox, "setInformativeText", capture_recovery)
     monkeypatch.setattr(Container, "register_host", lambda *args: {})
     monkeypatch.setattr(desktop, "binding_for", lambda *args: object())
     monkeypatch.setattr(desktop.HostBindingStore, "save", lambda *args: None)
     app = QApplication.instance() or QApplication([])
+    photo = tmp_path / "avatar.png"
+    image = QImage(8, 8, QImage.Format.Format_RGB32)
+    image.fill(0x2C9DFF)
+    assert image.save(str(photo))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(photo), ""))
     window = desktop.VaultWindow()
     try:
+        def click(text):
+            next(button for button in window.shell.findChildren(QPushButton)
+                 if button.text() == text).click()
+
         assert window.auth_pages.currentIndex() == 2
+        click("Refresh drives")
+        click("Choose photo…")
+        assert window.signup_photo.startswith(b"\x89PNG")
+        window.signup_vault_name.setText("My Space")
         window.signup_name.setText("Naman")
+        window.signup_email.setText("naman@example.com")
         window.signup_password.setText("correct horse")
         window.signup_confirm.setText("correct horse")
-        window.setup_selected_usb()
+        click("Sign Up & Create Vault")
         assert window.vault.display_name() == "Naman"
+        assert window.vault.profile()["vault_name"] == "My Space"
+        assert window.vault.profile()["email"] == "naman@example.com"
+        assert window.vault.profile()["photo"]
+        assert len(shown_recovery) == 1
+        recovered = Container.unlock(window.root, recovery=shown_recovery[0])
+        assert recovered.mek == window.vault.mek
+        recovered.close()
+        assert window.shell.brand_label.text() == "My Space"
         assert window.dashboard.welcome.text() == "Welcome back, Naman!"
         window.lock()
         assert window.auth_pages.currentIndex() == 1
+        next(button for button in window.shell.findChildren(QPushButton)
+             if button.text().startswith("▣  Device Binding")).click()
+        assert window.vault is None
+        window.login_password.setText("wrong passphrase")
+        click("Unlock")
+        assert window.vault is None
+        assert not window.login_error.isHidden()
         window.login_password.setText("correct horse")
-        window.unlock_selected_usb()
+        click("Unlock")
         assert window.vault.display_name() == "Naman"
+    finally:
+        window.lock()
+        window.usb_timer.stop()
+        window.service_events.close()
+        app.removeNativeEventFilter(window.volume_filter)
+        app.removeEventFilter(window)
+        window.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop flow")
+def test_existing_vault_picker_stays_on_selected_usb(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+
+    from secure_pendrive import desktop
+    from secure_pendrive.engine import Container
+
+    drive = tmp_path / "usb"
+    drive.mkdir()
+    (drive / "SafeVault").mkdir()
+    (drive / "SafeVault" / "unrelated.txt").write_text("keep")
+    vault, _ = Container.create(drive / "archive" / "vault", "correct horse")
+    vault.close()
+    monkeypatch.setattr(desktop, "removable_drives", lambda: (drive,))
+    chosen = [tmp_path / "elsewhere"]
+    chosen[0].mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(chosen[0]))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
+    app = QApplication.instance() or QApplication([])
+    window = desktop.VaultWindow()
+    monkeypatch.setattr(window, "_password", lambda _title: "correct horse")
+    try:
+        assert window.auth_pages.currentIndex() == 3
+        def choose_vault():
+            next(button for button in window.shell.findChildren(QPushButton)
+                 if button.text() == "Choose Existing Vault Folder").click()
+        choose_vault()
+        assert window.vault is None
+        assert "selected USB" in warnings[-1]
+        chosen[0] = drive / "archive" / "vault"
+        choose_vault()
+        assert window.vault is not None
+        assert window.root == chosen[0]
+        assert (drive / "SafeVault" / "unrelated.txt").read_text() == "keep"
     finally:
         window.lock()
         window.usb_timer.stop()

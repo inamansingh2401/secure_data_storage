@@ -370,6 +370,37 @@ class Container:
     def display_name(self) -> str:
         return self._manifest().get("display_name", "User")
 
+    def profile(self) -> dict:
+        return dict(self._manifest().get("profile", {}))
+
+    @_writer
+    def set_profile(self, name: str, vault_name: str, email: str = "",
+                    phone: str = "", organization: str = "", photo: str = "") -> None:
+        import base64
+
+        fields = {"name": name.strip(), "vault_name": vault_name.strip(),
+                  "email": email.strip(), "phone": phone.strip(),
+                  "organization": organization.strip()}
+        bounds = {"name": 80, "vault_name": 80, "email": 254,
+                  "phone": 32, "organization": 120}
+        if not fields["name"] or not fields["vault_name"]:
+            raise ContainerError("Enter a vault name and your full name")
+        if any(len(value) > bounds[key] or any(unicodedata.category(c).startswith("C") for c in value)
+               for key, value in fields.items()):
+            raise ContainerError("Profile field is too long or contains invalid characters")
+        if photo:
+            try:
+                raw = base64.b64decode(photo, validate=True)
+            except ValueError as exc:
+                raise ContainerError("Invalid profile photo") from exc
+            if len(raw) > 256 * 1024 or not (raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff")):
+                raise ContainerError("Choose a PNG or JPEG photo under 256 KB")
+        manifest = self._manifest()
+        manifest["display_name"] = fields["name"]
+        manifest["profile"] = {**fields, "photo": photo}
+        manifest["generation"] += 1
+        self._commit(manifest)
+
     @_writer
     def set_display_name(self, name: str) -> None:
         name = name.strip()

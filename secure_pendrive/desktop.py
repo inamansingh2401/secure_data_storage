@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
-    QListWidget, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
+    QListWidget, QMainWindow, QMessageBox, QPushButton, QRadioButton, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from .engine import Container, ContainerError
 from .arrival import ArrivalCorrelation
 from .device_events import WindowsVolumeFilter
-from .dashboard_ui import Dashboard, Shell, card, content_page, label, MUTED
+from .dashboard_ui import AuthShell, Dashboard, Shell, Shield, card, content_page, label, make_icon, MUTED
 from .host_binding import HostBindingStore, binding_for, removable_volume_guid
 from .session import SessionGuard
 from .service_ipc import ServiceEventServer, running_service_pid
@@ -68,16 +71,14 @@ class VaultWindow(QMainWindow):
         QMessageBox.warning(self, "Safe Vault", str(exc))
 
     def _show_locked(self):
-        shell = Shell(self, connected=False)
-        page, layout = content_page()
-        layout.addWidget(label("Safe Vault", 36, bold=True))
-        layout.addWidget(label("Connect your USB drive to set up or unlock your vault", 17, MUTED))
-        layout.addSpacing(32)
-        panel, panel_layout = card()
-        panel_layout.addWidget(label("USB drive", 22, bold=True))
+        shell = AuthShell(self)
+        panel_layout = shell.content
+        panel_layout.addWidget(Shield(54), alignment=Qt.AlignmentFlag.AlignHCenter)
+        panel_layout.addSpacing(4)
         self.usb_status = label("Looking for a removable drive…", 14, MUTED)
+        self.usb_status.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.usb_status.setWordWrap(True)
         panel_layout.addWidget(self.usb_status)
-        panel_layout.addSpacing(14)
         drive_row = QHBoxLayout()
         self.drive_select = QComboBox()
         self.drive_select.currentIndexChanged.connect(self._select_usb)
@@ -87,40 +88,102 @@ class VaultWindow(QMainWindow):
         refresh.clicked.connect(self._refresh_usb)
         drive_row.addWidget(refresh)
         panel_layout.addLayout(drive_row)
-        panel_layout.addSpacing(18)
         self.auth_pages = QStackedWidget()
-        waiting, waiting_layout = card()
+        waiting = QWidget()
+        waiting_layout = QVBoxLayout(waiting)
         waiting_layout.addWidget(label("Plug in a USB drive to continue.", 16, MUTED))
         self.auth_pages.addWidget(waiting)
-        login, login_layout = card()
-        login_layout.addWidget(label("Log in to Safe Vault", 23, bold=True))
-        login_layout.addWidget(label("This USB already has a Safe Vault. Enter its password to unlock.", 14, MUTED))
-        self.login_password = self._input("Master password", secret=True)
+        login = QWidget()
+        login_layout = QVBoxLayout(login)
+        login_layout.setContentsMargins(0, 0, 0, 0)
+        login_layout.setSpacing(10)
+        login_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        title = label("Unlock Vault", 28, bold=True)
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        login_layout.addWidget(title)
+        subtitle = label("Choose how you'd like to authenticate", 15, MUTED)
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        login_layout.addWidget(subtitle)
+        login_layout.addSpacing(6)
+        trusted = QPushButton("▣  Device Binding\n     Trusted laptop — no passphrase needed")
+        trusted.setObjectName("authDevice")
+        trusted.clicked.connect(self.unlock_trusted_usb)
+        login_layout.addWidget(trusted)
+        self.login_passphrase_mode = QRadioButton("Passphrase  ·  Enter your vault password")
+        self.login_passphrase_mode.setObjectName("authChoice")
+        self.login_passphrase_mode.setChecked(True)
+        self.login_passphrase_mode.clicked.connect(self._set_login_mode)
+        login_layout.addWidget(self.login_passphrase_mode)
+        self.login_recovery_mode = QRadioButton("Recovery Key  ·  Use your saved recovery key")
+        self.login_recovery_mode.setObjectName("authChoice")
+        self.login_recovery_mode.clicked.connect(self._set_login_mode)
+        login_layout.addWidget(self.login_recovery_mode)
+        self.login_credential_label = label("PASSPHRASE", 13, MUTED, True)
+        login_layout.addWidget(self.login_credential_label)
+        self.login_password = self._input("Enter your passphrase", secret=True)
         self.login_password.returnPressed.connect(self.unlock_selected_usb)
         login_layout.addWidget(self.login_password)
-        unlock = QPushButton("Log In & Unlock")
-        unlock.setObjectName("primary")
-        unlock.clicked.connect(self.unlock_selected_usb)
-        login_layout.addWidget(unlock)
-        recover = QPushButton("Unlock with recovery key")
-        recover.setObjectName("outline")
-        recover.clicked.connect(self.recover_selected_usb)
-        login_layout.addWidget(recover)
+        self.login_error = label("", 13, "#ff6269")
+        self.login_error.setWordWrap(True)
+        self.login_error.hide()
+        login_layout.addWidget(self.login_error)
+        self.login_action = QPushButton("Unlock")
+        self.login_action.setObjectName("primary")
+        self.login_action.clicked.connect(self.unlock_selected_usb)
+        login_layout.addWidget(self.login_action)
         self.auth_pages.addWidget(login)
-        signup, signup_layout = card()
-        signup_layout.addWidget(label("Sign up on this USB", 23, bold=True))
-        signup_layout.addWidget(label("No vault was found at the USB root or in its first folder level. Other files will be left untouched.", 14, MUTED))
+        signup = QWidget()
+        signup_layout = QVBoxLayout(signup)
+        signup_layout.setContentsMargins(0, 0, 0, 0)
+        signup_layout.setSpacing(10)
+        signup_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        heading = label("Set up your vault", 28, bold=True)
+        heading.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        signup_layout.addWidget(heading)
+        subtitle = label("Your profile stays inside this encrypted vault. Existing USB files stay untouched.", 14, MUTED)
+        subtitle.setWordWrap(True)
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        signup_layout.addWidget(subtitle)
+        signup_layout.addSpacing(8)
+        self.signup_vault_name = self._input("My Vault")
+        self.signup_vault_name.setText("My Vault")
+        signup_layout.addWidget(label("Vault name *", 13, bold=True))
+        signup_layout.addWidget(self.signup_vault_name)
+        signup_layout.addWidget(label("ABOUT YOU", 13, MUTED, True))
+        self.signup_photo = b""
+        self.photo_preview = label("", 24, MUTED)
+        self.photo_preview.setFixedSize(72, 72)
+        self.photo_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.photo_preview.setStyleSheet("background:#303d53;border-radius:36px;")
+        self.photo_preview.setPixmap(make_icon("camera", 42).pixmap(42, 42))
+        photo_row = QHBoxLayout()
+        photo_row.addWidget(self.photo_preview)
+        photo_button = QPushButton("Choose photo…")
+        photo_button.setObjectName("outline")
+        photo_button.clicked.connect(self.choose_profile_photo)
+        photo_row.addWidget(photo_button)
+        photo_row.addStretch()
+        signup_layout.addLayout(photo_row)
         self.signup_name = self._input("Your name")
+        self.signup_email = self._input("you@example.com (optional)")
+        self.signup_phone = self._input("Contact number (optional)")
+        self.signup_organization = self._input("Business / organisation (optional)")
         self.signup_password = self._input("Create master password (10–16 characters)", secret=True)
         self.signup_confirm = self._input("Confirm master password", secret=True)
-        for field in (self.signup_name, self.signup_password, self.signup_confirm):
+        for title, field in (("Full name *", self.signup_name), ("Email", self.signup_email),
+                             ("Contact number", self.signup_phone),
+                             ("Business / organisation", self.signup_organization),
+                             ("PASSPHRASE *", self.signup_password),
+                             ("CONFIRM PASSPHRASE *", self.signup_confirm)):
+            signup_layout.addWidget(label(title, 13, MUTED, True))
             signup_layout.addWidget(field)
         signup_button = QPushButton("Sign Up & Create Vault")
         signup_button.setObjectName("primary")
         signup_button.clicked.connect(self.setup_selected_usb)
         signup_layout.addWidget(signup_button)
         self.auth_pages.addWidget(signup)
-        unavailable, unavailable_layout = card()
+        unavailable = QWidget()
+        unavailable_layout = QVBoxLayout(unavailable)
         self.usb_unavailable = label("", 15, MUTED)
         self.usb_unavailable.setWordWrap(True)
         unavailable_layout.addWidget(self.usb_unavailable)
@@ -130,12 +193,6 @@ class VaultWindow(QMainWindow):
         unavailable_layout.addWidget(choose)
         self.auth_pages.addWidget(unavailable)
         panel_layout.addWidget(self.auth_pages)
-        layout.addWidget(panel)
-        layout.addStretch()
-        shell.add_page("Dashboard", page)
-        for title in (name for _, name in shell.NAV if name != "Dashboard"):
-            shell.nav_buttons[title].setEnabled(False)
-        shell.show_page("Dashboard")
         self.shell = shell
         self.setCentralWidget(shell)
         self._refresh_usb()
@@ -148,6 +205,30 @@ class VaultWindow(QMainWindow):
         if secret:
             field.setEchoMode(QLineEdit.EchoMode.Password)
         return field
+
+    def _set_login_mode(self):
+        recovery = self.login_recovery_mode.isChecked()
+        self.login_password.clear()
+        self.login_error.hide()
+        self.login_credential_label.setText("RECOVERY KEY" if recovery else "PASSPHRASE")
+        self.login_password.setPlaceholderText("Enter your saved recovery key" if recovery else "Enter your passphrase")
+
+    def choose_profile_photo(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a profile photo", "", "Images (*.png *.jpg *.jpeg)")
+        if not path:
+            return
+        try:
+            if Path(path).stat().st_size > 256 * 1024:
+                raise ContainerError("Choose a PNG or JPEG photo under 256 KB")
+            data = Path(path).read_bytes()
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(data) or not (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")):
+                raise ContainerError("Choose a valid PNG or JPEG photo")
+            self.signup_photo = data
+            self.photo_preview.setPixmap(pixmap.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio,
+                                                      Qt.TransformationMode.SmoothTransformation))
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
 
     def _refresh_usb(self):
         if self.vault is not None or not hasattr(self, "drive_select"):
@@ -176,26 +257,32 @@ class VaultWindow(QMainWindow):
             self._auth_drive_identity = identity
         if self.selected_usb is None:
             self.usb_status.setText("No removable USB drive detected. Connect one and press Refresh drives.")
-            self.auth_pages.setCurrentIndex(0)
+            self._show_auth_page(0)
             return
         drive = self.selected_usb
         if len(drive.vaults) == 1:
             self.usb_status.setText(f"Existing vault found on {drive.drive}: {drive.vaults[0].name}")
-            self.auth_pages.setCurrentIndex(1)
+            self._show_auth_page(1)
         elif drive.vaults:
             self.usb_status.setText(f"Multiple vault folders found on {drive.drive}")
             self.usb_unavailable.setText("Select the correct existing vault folder. Safe Vault will not create another account on this drive.")
-            self.auth_pages.setCurrentIndex(3)
+            self._show_auth_page(3)
         elif drive.can_create:
             self.usb_status.setText(f"No vault found on {drive.drive}. Ready for first-time setup.")
-            self.auth_pages.setCurrentIndex(2)
+            self._show_auth_page(2)
         else:
             self.usb_status.setText(f"Cannot safely set up {drive.drive}")
             self.usb_unavailable.setText("The drive could not be fully checked or its SafeVault folder already contains other files. No files were changed.")
-            self.auth_pages.setCurrentIndex(3)
+            self._show_auth_page(3)
+
+    def _show_auth_page(self, index: int):
+        self.auth_pages.setCurrentIndex(index)
+        self.auth_pages.setFixedHeight(self.auth_pages.currentWidget().sizeHint().height() + 8)
 
     def _show_open(self):
         shell = Shell(self, connected=True)
+        shell.brand_label.setText(self.vault.profile().get("vault_name", "Safe Vault"))
+        shell.brand_label.setWordWrap(True)
         self.dashboard = Dashboard(lambda: shell.show_page("My Files"), self._open_file_in_list)
         shell.add_page("Dashboard", self.dashboard)
         files_page, files_layout = content_page()
@@ -447,10 +534,11 @@ class VaultWindow(QMainWindow):
             self._error(ContainerError("This USB is no longer ready for first-time setup"))
             return
         name = self.signup_name.text().strip()
+        vault_name = self.signup_vault_name.text().strip()
         password = self.signup_password.text()
         confirmation = self.signup_confirm.text()
-        if not name or len(name) > 80:
-            self._error(ContainerError("Enter your name (up to 80 characters)"))
+        if not name or not vault_name or len(name) > 80 or len(vault_name) > 80:
+            self._error(ContainerError("Enter a vault name and your full name (up to 80 characters each)"))
             return
         if password != confirmation:
             self._error(ContainerError("Passwords do not match"))
@@ -476,7 +564,9 @@ class VaultWindow(QMainWindow):
             box.setStandardButtons(QMessageBox.StandardButton.Ok)
             box.exec()
             try:
-                vault.set_display_name(name)
+                vault.set_profile(name, vault_name, self.signup_email.text(),
+                                  self.signup_phone.text(), self.signup_organization.text(),
+                                  base64.b64encode(self.signup_photo).decode("ascii"))
             except (ContainerError, OSError) as exc:
                 QMessageBox.warning(self, "Safe Vault", f"Vault created, but your name could not be saved: {exc}")
             try:
@@ -496,16 +586,48 @@ class VaultWindow(QMainWindow):
         if drive is None or len(drive.vaults) != 1:
             self._refresh_usb()
             return
-        password = self.login_password.text()
+        credential = self.login_password.text()
         self.login_password.clear()
-        if not password:
-            self._error(ContainerError("Enter the vault password"))
+        if not credential:
+            self.login_error.setText("Enter your recovery key" if self.login_recovery_mode.isChecked()
+                                     else "Enter your passphrase")
+            self.login_error.show()
             return
         try:
-            vault = Container.unlock(drive.vaults[0], password=password)
+            vault = (Container.unlock(drive.vaults[0], recovery=credential)
+                     if self.login_recovery_mode.isChecked() else
+                     Container.unlock(drive.vaults[0], password=credential))
             self.vault, self.root, self.guard = vault, vault.root, vault.guard
             self._show_open()
         except (ContainerError, OSError) as exc:
+            self.login_error.setText(str(exc))
+            self.login_error.show()
+
+    def unlock_trusted_usb(self):
+        drive = self.selected_usb
+        service_pid = running_service_pid()
+        if drive is None or len(drive.vaults) != 1 or service_pid is None or not self.service_events.available:
+            self._error(ContainerError("Trusted-device unlock needs one detected vault and the running device service"))
+            return
+        vault = None
+        try:
+            matches = [(binding, path) for binding in HostBindingStore().bindings(strict=True)
+                       if (path := binding.path_on_drive(drive.drive.drive[0])) == drive.vaults[0]]
+            if len(matches) != 1:
+                raise ContainerError("This USB is not registered to this laptop")
+            binding, path = matches[0]
+            vault = Container._unlock_registered_host(path)
+            if (vault.cid.hex() != binding.container_id or
+                    vault.header["host"]["registration_id"] != binding.registration_id or
+                    running_service_pid() != service_pid or not vault.guard.check()):
+                raise ContainerError("Trusted-device proof could not be verified")
+            self.vault, self.root, self.guard = vault, path, vault.guard
+            self.auto_unlocked = True
+            self.auto_service_pid = service_pid
+            self._show_open()
+        except (ContainerError, OSError, KeyError) as exc:
+            if vault is not None and self.vault is None:
+                vault.close()
             self._error(exc)
 
     def recover_selected_usb(self):
@@ -552,8 +674,18 @@ class VaultWindow(QMainWindow):
             self._error(exc)
 
     def open_container(self):
-        root = QFileDialog.getExistingDirectory(self, "Choose a container folder")
+        drive = self.selected_usb
+        if drive is None:
+            self._error(ContainerError("Connect and select a USB drive first"))
+            return
+        root = QFileDialog.getExistingDirectory(self, "Choose a vault folder on this USB", str(drive.drive))
         if not root:
+            return
+        try:
+            if not Path(root).resolve(strict=True).is_relative_to(drive.drive.resolve(strict=True)):
+                raise ContainerError("Choose a vault folder on the selected USB drive")
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
             return
         password = self._password("Unlock container")
         if password is None:
@@ -563,7 +695,7 @@ class VaultWindow(QMainWindow):
             self.root = Path(root)
             self.guard = self.vault.guard
             self._show_open()
-        except ContainerError as exc:
+        except (ContainerError, OSError) as exc:
             self._error(exc)
 
     def _selected_file(self) -> str | None:
@@ -650,6 +782,20 @@ class VaultWindow(QMainWindow):
         self.auto_service_pid = None
         self._last_backup_status = None
         self._show_locked()
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.device_timer.stop()
+        self.usb_timer.stop()
+        if self.vault is not None:
+            self.vault.close()
+            self.vault = None
+        self.service_events.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeNativeEventFilter(self.volume_filter)
+            app.removeEventFilter(self)
+        super().closeEvent(event)
 
 
 def main() -> int:

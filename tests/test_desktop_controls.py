@@ -1,0 +1,95 @@
+import sys
+
+import pytest
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop flow")
+def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
+
+    from secure_pendrive import desktop
+    from secure_pendrive.engine import Container
+
+    monkeypatch.setattr(desktop, "removable_drives", lambda: (tmp_path,))
+    messages = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, body: messages.append((title, body)))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    source = tmp_path / "source.txt"
+    source.write_text("encrypted round trip")
+    destination = tmp_path / "exported.txt"
+    backup_parent = tmp_path / "backups"
+    backup_parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(destination), ""))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(backup_parent))
+
+    def dialog_answer(_parent, title, _label, **_kwargs):
+        return ("notes.txt" if title == "Container path" else "docs", True)
+
+    monkeypatch.setattr(QInputDialog, "getText", dialog_answer)
+    app = QApplication.instance() or QApplication([])
+    vault, recovery = Container.create(tmp_path / "vault", "correct horse")
+    window = desktop.VaultWindow()
+    window.vault, window.root, window.guard = vault, vault.root, vault.guard
+    monkeypatch.setattr(window, "_password", lambda _title: "correct horse")
+
+    def click(text):
+        matches = [button for button in window.shell.findChildren(QPushButton)
+                   if button.text() == text and button.isEnabled()]
+        assert matches, f"Missing enabled button: {text}"
+        matches[0].click()
+
+    try:
+        window._show_open()
+        for page in ("My Files", "Versions", "Backup & Recovery", "Activity Logs", "Settings", "Dashboard"):
+            window.shell.nav_buttons[page].click()
+            assert window.shell.stack.currentWidget() is window.shell.pages[page]
+        click("View All  →")
+        assert window.shell.stack.currentWidget() is window.shell.pages["My Files"]
+        click("Import File")
+        assert vault.list_files() == ["notes.txt"]
+        click("New Folder")
+        assert vault.list_folders() == ["docs"]
+        window.shell.show_page("Dashboard")
+        click("notes.txt")
+        assert window.files.currentItem().text() == "notes.txt"
+        window.shell.show_page("Dashboard")
+        click("•••")
+        assert window.files.currentItem().text() == "notes.txt"
+        click("Export")
+        assert destination.read_text() == "encrypted round trip"
+        click("Create Backup")
+        assert (backup_parent / "vault.backup" / "header.json").is_file()
+        window.files.setCurrentRow(1)
+        click("Move to Recycle Bin")
+        assert vault.list_files() == []
+        assert vault.list_trash()
+        window.shell.show_page("Dashboard")
+        bell = next(button for button in window.dashboard.findChildren(QPushButton)
+                    if button.toolTip().startswith("Notifications"))
+        bell.click()
+        assert any("Notifications are not available" in body for _, body in messages)
+        window.lock()
+        assert window.auth_pages.currentIndex() == 1
+        window.login_recovery_mode.click()
+        window.login_password.setText(recovery)
+        click("Unlock")
+        assert window.vault is not None
+        opened = window.vault
+        click("□")
+        assert window.isMaximized()
+        click("□")
+        assert not window.isMaximized()
+        click("−")
+        assert window.isMinimized()
+        window.showNormal()
+        click("×")
+        assert opened.closed
+    finally:
+        if window.vault is not None:
+            window.vault.close()
+        window.usb_timer.stop()
+        window.service_events.close()
+        app.removeNativeEventFilter(window.volume_filter)
+        app.removeEventFilter(window)
+        window.close()

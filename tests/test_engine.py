@@ -77,6 +77,25 @@ def test_recovery_regeneration_limit(tmp_path):
         vault.regenerate_recovery(PASSWORD)
 
 
+def test_setup_generates_unique_recovery_keys_and_encrypts_profile(tmp_path):
+    first, first_key = Container.create(tmp_path / "first", PASSWORD)
+    second, second_key = Container.create(tmp_path / "second", PASSWORD)
+    assert first_key != second_key
+    assert len(first_key.replace("-", "")) == 56
+    first.set_profile("Naman", "My Space", "naman@example.com")
+    first.close()
+    second.close()
+    password_view = Container.unlock(tmp_path / "first", password=PASSWORD)
+    recovery_view = Container.unlock(tmp_path / "first", recovery=first_key)
+    assert password_view.mek == recovery_view.mek
+    assert recovery_view.profile()["vault_name"] == "My Space"
+    assert b"naman@example.com" not in (tmp_path / "first" / "slot0.json").read_bytes()
+    assert b"naman@example.com" not in (tmp_path / "first" / "slot1.json").read_bytes()
+    assert first_key.encode() not in (tmp_path / "first" / "header.json").read_bytes()
+    password_view.close()
+    recovery_view.close()
+
+
 def test_empty_file_and_wrong_recovery(tmp_path):
     vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
     empty = tmp_path / "empty"

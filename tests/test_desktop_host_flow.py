@@ -5,7 +5,7 @@ import pytest
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows host registration only")
 def test_dashboard_settings_registers_and_revokes_host(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
     from secure_pendrive import desktop, host_binding
     from secure_pendrive.engine import Container
@@ -26,10 +26,12 @@ def test_dashboard_settings_registers_and_revokes_host(tmp_path, monkeypatch):
     try:
         window._show_open()
         window.shell.nav_buttons["Settings"].click()
-        window.register_trusted_host()
+        next(button for button in window.shell.findChildren(QPushButton)
+             if button.text() == "Register This Laptop").click()
         assert len(HostBindingStore().bindings(strict=True)) == 1
         assert window.settings_host_status.text() == "Ready for automatic unlock on reconnect"
-        window.revoke_trusted_host()
+        next(button for button in window.shell.findChildren(QPushButton)
+             if button.text() == "Revoke Trusted Laptop").click()
         assert HostBindingStore().bindings(strict=True) == []
         assert window.settings_host_status.text() == "This laptop is not registered"
     finally:
