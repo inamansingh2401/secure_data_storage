@@ -178,10 +178,43 @@ def _host_identity(host: dict) -> dict:
 
 def _credential_aad(header: dict) -> bytes:
     aad = _counter_aad(header)
+    if "header_mac_version" in header:
+        if type(header["header_mac_version"]) is not int or header["header_mac_version"] != 1:
+            raise ContainerError("Unsupported header authentication version")
+        aad += b"\x00header-auth-v1"
     if "host" in header:
         _host_identity(header["host"])
         aad += b"\x00host\x00" + _encode(header["host"])
     return aad
+
+
+def _set_header_auth(header: dict, mek: bytes, cid: bytes) -> None:
+    header["header_mac_version"] = 1
+    header.pop("header_mac", None)
+    key = _derive(mek, cid, b"header-auth", b"")
+    header["header_mac"] = hmac.new(key, _encode(header), hashlib.sha256).hexdigest()
+
+
+def _check_header_auth(header: dict, mek: bytes, cid: bytes, *, required: bool = False) -> None:
+    if "header_mac_version" not in header:
+        if required or "header_mac" in header:
+            raise ContainerError("Trusted-host header authentication is missing")
+        return
+    if type(header["header_mac_version"]) is not int or header["header_mac_version"] != 1:
+        raise ContainerError("Unsupported header authentication version")
+    supplied = header.get("header_mac")
+    if not isinstance(supplied, str) or len(supplied) != 64:
+        raise ContainerError("Invalid header authentication")
+    try:
+        supplied_bytes = bytes.fromhex(supplied)
+    except ValueError as exc:
+        raise ContainerError("Invalid header authentication") from exc
+    authenticated = dict(header)
+    authenticated.pop("header_mac")
+    key = _derive(mek, cid, b"header-auth", b"")
+    expected = hmac.new(key, _encode(authenticated), hashlib.sha256).digest()
+    if not hmac.compare_digest(supplied_bytes, expected):
+        raise ContainerError("Container header authentication failed")
 
 
 class Container:
@@ -248,6 +281,7 @@ class Container:
                 mek = _open(_recovery_bytes(recovery), cid, "recovery", header["recovery"], _credential_aad(header))
             if len(mek) != 32:
                 raise ValueError()
+            _check_header_auth(header, mek, cid)
             obj = cls(root, cid, mek, header)
             obj._manifest()
             obj.watch_session()
@@ -256,6 +290,51 @@ class Container:
             raise
         except Exception as exc:
             raise ContainerError("Cannot unlock or container is damaged") from exc
+
+    @classmethod
+    def _unlock_registered_host(cls, root: str | Path) -> "Container":
+        """Exercise the host proof and MEK envelope; device gating is still pending.
+
+        This is intentionally absent from the desktop and CLI unlock flows.
+        """
+        from .host_secret import HostSecretStore
+        from .host_signing import CngSigningKey, HostChallenge, key_name
+
+        root = Path(root)
+        obj = None
+        try:
+            header = json.loads(_bounded_bytes(root / "header.json", MAX_HEADER_BYTES))
+            if header["format"] != FORMAT:
+                raise ContainerError("Unsupported container format")
+            cid = bytes.fromhex(header["container_id"])
+            if len(cid) != 16:
+                raise ContainerError("Invalid container identity")
+            host = header["host"]
+            identity = _host_identity(host)
+            registration_id = bytes.fromhex(identity["registration_id"])
+            public = _un64(identity["public_key"])
+            key = CngSigningKey(key_name(cid, registration_id))
+            if not hmac.compare_digest(key.public_key(), public):
+                raise ContainerError("Registered host key does not match this container")
+            challenge = HostChallenge(cid, secrets.token_bytes(16))
+            if not challenge.verify_once(public, key.sign(challenge.message)):
+                raise ContainerError("Trusted-host challenge failed")
+            secret = HostSecretStore().load(cid, registration_id)
+            mek = _open(secret, cid, "host", host["envelope"], _encode(identity))
+            if len(mek) != 32:
+                raise ContainerError("Invalid trusted-host envelope")
+            _check_header_auth(header, mek, cid, required=True)
+            obj = cls(root, cid, mek, header)
+            obj._manifest()
+            obj.watch_session()
+            return obj
+        except ContainerError:
+            raise
+        except Exception as exc:
+            raise ContainerError("Trusted-host unlock failed or container is damaged") from exc
+        finally:
+            if obj is not None and obj.guard is None:
+                obj.close()
 
     def _manifest(self) -> dict:
         self._check_session()
@@ -566,6 +645,8 @@ class Container:
         header = dict(verified.header)
         header["kdf"] = params
         header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
+        if "header_mac_version" in header:
+            _set_header_auth(header, self.mek, self.cid)
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
 
@@ -584,6 +665,8 @@ class Container:
         params = header["kdf"]
         header["password"] = _seal(_password_key(current_password, _un64(params["salt"])), self.cid,
                                    "password", self.mek, _encode(params) + _credential_aad(header))
+        if "header_mac_version" in header:
+            _set_header_auth(header, self.mek, self.cid)
         _atomic(self.root / "header.json", _encode(header))
         self.header = header
         return _recovery_text(secret)
@@ -620,11 +703,13 @@ class Container:
             header["host"] = {**identity,
                               "envelope": _seal(host_secret, self.cid, "host", self.mek, _encode(identity))}
             header["counter_auth"] = 1
+            header["header_mac_version"] = 1
             params = header["kdf"]
             aad = _credential_aad(header)
             header["password"] = _seal(_password_key(current_password, _un64(params["salt"])),
                                        self.cid, "password", self.mek, _encode(params) + aad)
             header["recovery"] = _seal(_recovery_bytes(recovery), self.cid, "recovery", self.mek, aad)
+            _set_header_auth(header, self.mek, self.cid)
             _atomic(self.root / "header.json", _encode(header))
             published = True
             self.header = header
