@@ -21,7 +21,7 @@ import win32service
 import win32serviceutil
 import win32ts
 
-from .service_ipc import SERVICE_NAME, event_message, pipe_name_for
+from .service_protocol import SERVICE_NAME, event_message, pipe_name_for
 
 _USB_INTERFACE = "{A5DCBF10-6530-11D2-901F-00C04FB951ED}"
 _VOLUME_INTERFACE = "{53F5630D-B6BF-11D0-94F2-00A0C91EFB8B}"

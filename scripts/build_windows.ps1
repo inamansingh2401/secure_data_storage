@@ -1,5 +1,6 @@
 param(
-    [switch]$BuildInstaller
+    [switch]$BuildInstaller,
+    [switch]$BuildService
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,14 @@ if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
 $exePath = Join-Path $projectRoot 'dist\SecurePendrivePrototype\SecurePendrivePrototype.exe'
 $smoke = Start-Process -FilePath $exePath -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
 if ($smoke.ExitCode -ne 0) { throw 'Frozen application startup test failed.' }
+
+if ($BuildService) {
+    & $pythonExe -m PyInstaller --noconfirm --clean --distpath (Join-Path $projectRoot 'dist') --workpath (Join-Path $projectRoot 'build') (Join-Path $projectRoot 'installer\SecurePendriveService.spec')
+    if ($LASTEXITCODE -ne 0) { throw 'PyInstaller service build failed.' }
+    $serviceExe = Join-Path $projectRoot 'dist\SecurePendrivePrototypeService\SecurePendrivePrototypeService.exe'
+    $serviceSmoke = Start-Process -FilePath $serviceExe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
+    if ($serviceSmoke.ExitCode -ne 0) { throw 'Frozen service startup test failed.' }
+}
 
 if ($BuildInstaller) {
     $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue

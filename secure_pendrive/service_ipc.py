@@ -6,24 +6,21 @@ key, host unlock secret, password, recovery key, or plaintext.
 
 from __future__ import annotations
 
-import json
-import re
 import sys
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer
 
 from .engine import ContainerError
-
-SERVICE_NAME = "SecurePendrivePrototypeSvc"
-_MAX_MESSAGE = 128
-_SID = re.compile(r"S-1-(?:[0-9]+-)+[0-9]+\Z")
+from .service_protocol import (MAX_MESSAGE, SERVICE_NAME, event_message as _event_message,
+                               parse_event_message, pipe_name_for as _pipe_name_for)
 
 
 def pipe_name_for(sid: str, session_id: int) -> str:
-    if not _SID.fullmatch(sid) or not isinstance(session_id, int) or not 0 <= session_id <= 0xFFFFFFFF:
-        raise ContainerError("Invalid Windows session identity")
-    return f"SecurePendrivePrototype-{sid}-{session_id}"
+    try:
+        return _pipe_name_for(sid, session_id)
+    except ValueError as exc:
+        raise ContainerError(str(exc)) from exc
 
 
 def current_pipe_name() -> str:
@@ -80,24 +77,10 @@ def _client_pid(socket) -> int | None:
 
 
 def event_message(action: str) -> bytes:
-    if action not in ("arrival", "removal"):
-        raise ContainerError("Invalid service device event")
-    return json.dumps({"v": 1, "type": "device_event", "event": action},
-                      separators=(",", ":")).encode("ascii") + b"\n"
-
-
-def parse_event_message(message: bytes) -> str | None:
-    if not message.endswith(b"\n") or len(message) > _MAX_MESSAGE:
-        return None
     try:
-        value = json.loads(message[:-1])
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if (not isinstance(value, dict) or set(value) != {"v", "type", "event"} or
-            type(value["v"]) is not int or value["v"] != 1 or value["type"] != "device_event" or
-            value["event"] not in ("arrival", "removal")):
-        return None
-    return value["event"]
+        return _event_message(action)
+    except ValueError as exc:
+        raise ContainerError(str(exc)) from exc
 
 
 class ServiceEventServer(QObject):
@@ -133,7 +116,7 @@ class ServiceEventServer(QObject):
             return
         buffer = self._sockets[socket]
         buffer.extend(bytes(socket.readAll()))
-        if len(buffer) > _MAX_MESSAGE:
+        if len(buffer) > MAX_MESSAGE:
             socket.abort()
             self._drop(socket)
             return

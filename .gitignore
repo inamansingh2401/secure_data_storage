@@ -13,3 +13,4 @@ dist-*/
 .uv-cache/
 *.spec
 !installer/SecurePendrivePrototype.spec
+!installer/SecurePendriveService.spec
