@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
 )
 
 from .engine import Container, ContainerError
+from .device_events import WindowsVolumeFilter
 from .session import SessionGuard
+from .service_ipc import ServiceEventServer
 
 
 class VaultWindow(QMainWindow):
@@ -32,6 +34,10 @@ class VaultWindow(QMainWindow):
         self.device_timer.setInterval(500)
         self.device_timer.timeout.connect(self._check_container)
         QApplication.instance().installEventFilter(self)
+        self.volume_filter = WindowsVolumeFilter(self._on_volume_event)
+        QApplication.instance().installNativeEventFilter(self.volume_filter)
+        self.service_events = ServiceEventServer(self)
+        self.service_events.device_event.connect(self._on_service_event)
         self._show_locked()
 
     def eventFilter(self, obj, event):
@@ -81,6 +87,24 @@ class VaultWindow(QMainWindow):
         if self.guard is not None and not self.guard.check():
             self.lock()
             QMessageBox.warning(self, "Secure Pendrive", "Container disconnected or changed. Session locked.")
+
+    def _on_volume_event(self, action: str, drives: frozenset[str]):
+        if action != "removal" or self.root is None or self.vault is None:
+            return
+        drive = self.guard.root.drive if self.guard is not None else self.root.drive
+        if len(drive) == 2 and drive[1] == ":" and drive[0].upper() in drives:
+            # Invalidate the key before returning to Qt's message loop.
+            self.vault.close()
+            QTimer.singleShot(0, self._finish_volume_lock)
+
+    def _on_service_event(self, action: str):
+        if action == "removal" and self.guard is not None:
+            self._check_container()
+
+    def _finish_volume_lock(self):
+        if self.vault is not None:
+            self.lock()
+            QMessageBox.warning(self, "Secure Pendrive", "Container drive removed. Session locked.")
 
     def _refresh(self):
         self.files.clear()
