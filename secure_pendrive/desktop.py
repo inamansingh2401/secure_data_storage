@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
 )
 
 from .engine import Container, ContainerError
+from .arrival import ArrivalCorrelation
 from .device_events import WindowsVolumeFilter
+from .host_binding import HostBindingStore
 from .session import SessionGuard
-from .service_ipc import ServiceEventServer
+from .service_ipc import ServiceEventServer, running_service_pid
 
 
 class VaultWindow(QMainWindow):
@@ -26,6 +28,9 @@ class VaultWindow(QMainWindow):
         self.vault: Container | None = None
         self.root: Path | None = None
         self.guard: SessionGuard | None = None
+        self.auto_unlocked = False
+        self.auto_service_pid: int | None = None
+        self.arrivals = ArrivalCorrelation()
         self.timer = QTimer(self)
         self.timer.setInterval(5 * 60 * 1000)
         self.timer.setSingleShot(True)
@@ -84,11 +89,17 @@ class VaultWindow(QMainWindow):
         self.device_timer.start()
 
     def _check_container(self):
+        if self.auto_unlocked and running_service_pid() != self.auto_service_pid:
+            self.lock()
+            QMessageBox.warning(self, "Secure Pendrive", "Trusted-host service stopped. Session locked.")
+            return
         if self.guard is not None and not self.guard.check():
             self.lock()
             QMessageBox.warning(self, "Secure Pendrive", "Container disconnected or changed. Session locked.")
 
     def _on_volume_event(self, action: str, drives: frozenset[str]):
+        for drive in self.arrivals.volume_event(action, drives):
+            QTimer.singleShot(0, lambda selected=drive: self._try_auto_unlock(selected))
         if action != "removal" or self.root is None or self.vault is None:
             return
         drive = self.guard.root.drive if self.guard is not None else self.root.drive
@@ -98,8 +109,42 @@ class VaultWindow(QMainWindow):
             QTimer.singleShot(0, self._finish_volume_lock)
 
     def _on_service_event(self, action: str):
+        for drive in self.arrivals.service_event(action):
+            QTimer.singleShot(0, lambda selected=drive: self._try_auto_unlock(selected))
         if action == "removal" and self.guard is not None:
             self._check_container()
+
+    def _try_auto_unlock(self, drive: str):
+        service_pid = running_service_pid()
+        if self.vault is not None or not self.service_events.available or service_pid is None:
+            return
+        vault = None
+        try:
+            matches = [(binding, path) for binding in HostBindingStore().bindings()
+                       if (path := binding.path_on_drive(drive)) is not None]
+            if len(matches) != 1:
+                return
+            binding, path = matches[0]
+            vault = Container._unlock_registered_host(path)
+            if (vault.cid.hex() != binding.container_id or
+                    vault.header["host"]["registration_id"] != binding.registration_id or
+                    running_service_pid() != service_pid or not vault.guard.check()):
+                vault.close()
+                return
+            self.vault, self.root, self.guard = vault, path, vault.guard
+            self.auto_unlocked = True
+            self.auto_service_pid = service_pid
+            self._show_open()
+        except Exception:
+            if vault is not None:
+                vault.close()
+            if self.vault is vault and vault is not None:
+                self.vault = self.root = self.guard = None
+                self.auto_unlocked = False
+                self.auto_service_pid = None
+                self._show_locked()
+            # A missing or damaged binding follows the ordinary password flow.
+            return
 
     def _finish_volume_lock(self):
         if self.vault is not None:
@@ -234,6 +279,8 @@ class VaultWindow(QMainWindow):
         self.vault = None
         self.root = None
         self.guard = None
+        self.auto_unlocked = False
+        self.auto_service_pid = None
         self._show_locked()
 
 

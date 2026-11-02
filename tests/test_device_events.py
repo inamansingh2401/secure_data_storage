@@ -65,3 +65,31 @@ def test_desktop_invalidates_session_on_matching_drive(tmp_path, monkeypatch):
         app.removeNativeEventFilter(window.volume_filter)
         app.removeEventFilter(window)
         window.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop only")
+@pytest.mark.parametrize("current_service_pid", [None, 456])
+def test_desktop_auto_session_locks_when_service_stops_or_restarts(tmp_path, monkeypatch, current_service_pid):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from secure_pendrive import desktop
+    from secure_pendrive.engine import Container
+
+    app = QApplication.instance() or QApplication([])
+    window = desktop.VaultWindow()
+    vault, _ = Container.create(tmp_path / "vault", "correct horse")
+    window.vault, window.root, window.guard = vault, vault.root, vault.guard
+    window.auto_unlocked = True
+    window.auto_service_pid = 123
+    monkeypatch.setattr(desktop, "running_service_pid", lambda: current_service_pid)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    try:
+        window._check_container()
+        assert vault.closed
+        assert window.vault is None
+        assert not window.auto_unlocked
+    finally:
+        window.lock()
+        app.removeNativeEventFilter(window.volume_filter)
+        app.removeEventFilter(window)
+        window.close()

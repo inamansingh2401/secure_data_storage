@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import sys
+from pathlib import Path
 
 from .engine import Container, ContainerError
 
@@ -12,7 +13,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery",
                     "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version",
-                    "verify", "backup", "restore-backup"):
+                    "verify", "backup", "restore-backup", "register-host"):
         p = sub.add_parser(command)
         p.add_argument("container")
         if command == "import":
@@ -88,8 +89,18 @@ def main(argv=None):
             print("Current committed files and versions verified")
         elif args.command == "backup":
             container.create_backup(args.destination)
+        elif args.command == "register-host":
+            from .host_binding import HostBindingStore, binding_for, removable_volume_guid
+
+            location = Path(args.container).resolve(strict=True)
+            if not location.drive or removable_volume_guid(location.drive[0]) is None:
+                raise ContainerError("Trusted-host registration requires a mounted removable USB container")
+            recovery = getpass.getpass("Recovery key: ")
+            container.register_host(password, recovery)
+            HostBindingStore().save(binding_for(container))
+            print("Trusted host registered and bound to this USB volume")
         return 0
-    except ContainerError as exc:
+    except (ContainerError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
