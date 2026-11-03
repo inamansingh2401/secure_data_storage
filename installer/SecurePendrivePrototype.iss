@@ -1,6 +1,6 @@
 ; Development installer. Signing and admin-bypass-resistant uninstall remain release gates.
 #define AppName "Safe Vault Prototype"
-#define AppVersion "0.1.3"
+#define AppVersion "0.1.4"
 #define SourceDir "..\dist\SecurePendrivePrototype"
 #define ServiceDir "..\dist\SecurePendrivePrototypeService"
 

@@ -14,6 +14,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
     messages = []
     monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, body: messages.append((title, body)))
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     source = tmp_path / "source.txt"
     source.write_text("encrypted round trip")
     destination = tmp_path / "exported.txt"
@@ -60,10 +61,44 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         assert destination.read_text() == "encrypted round trip"
         click("Create Backup")
         assert (backup_parent / "vault.backup" / "header.json").is_file()
+        click("Verify Vault Integrity")
+        assert any("file data verified" in body for _, body in messages)
+        restore_folders = iter((str(backup_parent / "vault.backup"), str(backup_parent)))
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: next(restore_folders))
+        monkeypatch.setattr(window, "_recovery_key", lambda: recovery)
+        click("Restore Backup to New Folder")
+        restored = Container.unlock(backup_parent / "vault.backup.restored", password="correct horse")
+        assert restored.list_files() == ["notes.txt"]
+        restored.close()
         window.files.setCurrentRow(1)
         click("Move to Recycle Bin")
         assert vault.list_files() == []
         assert vault.list_trash()
+        window.trash_items.setCurrentRow(0)
+        click("Restore Selected File")
+        assert vault.list_files() == ["notes.txt"]
+        source.write_text("updated contents")
+        vault.import_file(source, "notes.txt")
+        window._refresh()
+        window.version_items.setCurrentRow(0)
+        click("Restore Selected Version")
+        original = tmp_path / "original.txt"
+        vault.read_file("notes.txt", original)
+        assert original.read_text() == "encrypted round trip"
+        shown_keys = []
+        monkeypatch.setattr(QMessageBox, "exec", lambda box: shown_keys.append(box.informativeText()))
+        click("Generate New Recovery Key")
+        assert len(shown_keys) == 1 and shown_keys[0] != recovery
+        with pytest.raises(Exception):
+            Container.unlock(vault.root, recovery=recovery)
+        recovery = shown_keys[0]
+        passwords = iter(("correct horse", "changed horse", "changed horse"))
+        monkeypatch.setattr(window, "_password", lambda _title: next(passwords))
+        click("Change Passphrase")
+        changed = Container.unlock(vault.root, password="changed horse")
+        changed.close()
+        with pytest.raises(Exception):
+            Container.unlock(vault.root, password="correct horse")
         window.shell.show_page("Dashboard")
         bell = next(button for button in window.dashboard.findChildren(QPushButton)
                     if button.toolTip().startswith("Notifications"))

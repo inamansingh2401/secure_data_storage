@@ -652,55 +652,66 @@ class Container:
         backup, destination = Path(backup).resolve(), Path(destination).resolve()
         if destination.exists() or backup == destination or backup in destination.parents or destination in backup.parents:
             raise ContainerError("Restore destination must be a new separate directory")
-        password_view = Container.unlock(backup, password=password)
-        recovery_view = Container.unlock(backup, recovery=recovery)
-        if not hmac.compare_digest(password_view.mek, recovery_view.mek):
-            raise ContainerError("Credentials do not match this backup")
-        password_view.verify()
+        password_view = recovery_view = staged_view = None
         staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
         try:
+            password_view = Container.unlock(backup, password=password)
+            recovery_view = Container.unlock(backup, recovery=recovery)
+            if not hmac.compare_digest(password_view.mek, recovery_view.mek):
+                raise ContainerError("Credentials do not match this backup")
+            password_view.verify()
             password_view._copy_current_snapshot(staging)
-            Container.unlock(staging, password=password).verify()
+            staged_view = Container.unlock(staging, password=password)
+            staged_view.verify()
             _replace_with_retry(staging, destination)
         finally:
+            for view in (staged_view, recovery_view, password_view):
+                if view is not None:
+                    view.close()
             if staging.exists():
                 shutil.rmtree(staging)
 
     @_writer
     def change_password(self, current: str, new: str) -> None:
         verified = Container.unlock(self.root, password=current)
-        if not hmac.compare_digest(verified.mek, self.mek):
-            raise ContainerError("Wrong current password")
-        salt = secrets.token_bytes(16)
-        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
-        header = dict(verified.header)
-        header["kdf"] = params
-        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
-        if "header_mac_version" in header:
-            _set_header_auth(header, self.mek, self.cid)
-        _atomic(self.root / "header.json", _encode(header))
-        self.header = header
+        try:
+            if not hmac.compare_digest(verified.mek, self.mek):
+                raise ContainerError("Wrong current password")
+            salt = secrets.token_bytes(16)
+            params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
+            header = dict(verified.header)
+            header["kdf"] = params
+            header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
+            if "header_mac_version" in header:
+                _set_header_auth(header, self.mek, self.cid)
+            _atomic(self.root / "header.json", _encode(header))
+            self.header = header
+        finally:
+            verified.close()
 
     @_writer
     def regenerate_recovery(self, current_password: str) -> str:
         verified = Container.unlock(self.root, password=current_password)
-        if not hmac.compare_digest(verified.mek, self.mek):
-            raise ContainerError("Wrong current password")
-        if verified.header["recovery_regenerations"] >= 3:
-            raise ContainerError("Recovery regeneration limit reached")
-        secret = secrets.token_bytes(32)
-        header = dict(verified.header)
-        header["recovery_regenerations"] += 1
-        header["counter_auth"] = 1
-        header["recovery"] = _seal(secret, self.cid, "recovery", self.mek, _credential_aad(header))
-        params = header["kdf"]
-        header["password"] = _seal(_password_key(current_password, _un64(params["salt"])), self.cid,
-                                   "password", self.mek, _encode(params) + _credential_aad(header))
-        if "header_mac_version" in header:
-            _set_header_auth(header, self.mek, self.cid)
-        _atomic(self.root / "header.json", _encode(header))
-        self.header = header
-        return _recovery_text(secret)
+        try:
+            if not hmac.compare_digest(verified.mek, self.mek):
+                raise ContainerError("Wrong current password")
+            if verified.header["recovery_regenerations"] >= 3:
+                raise ContainerError("Recovery regeneration limit reached")
+            secret = secrets.token_bytes(32)
+            header = dict(verified.header)
+            header["recovery_regenerations"] += 1
+            header["counter_auth"] = 1
+            header["recovery"] = _seal(secret, self.cid, "recovery", self.mek, _credential_aad(header))
+            params = header["kdf"]
+            header["password"] = _seal(_password_key(current_password, _un64(params["salt"])), self.cid,
+                                       "password", self.mek, _encode(params) + _credential_aad(header))
+            if "header_mac_version" in header:
+                _set_header_auth(header, self.mek, self.cid)
+            _atomic(self.root / "header.json", _encode(header))
+            self.header = header
+            return _recovery_text(secret)
+        finally:
+            verified.close()
 
     @_writer
     def register_host(self, current_password: str, recovery: str) -> dict[str, str]:
