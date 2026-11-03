@@ -214,6 +214,33 @@ def test_corrupt_backup_cannot_restore(tmp_path):
     assert not (tmp_path / "restored").exists()
 
 
+def test_backup_rejects_changed_header_in_open_session(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    header_path = vault.root / "header.json"
+    header = json.loads(header_path.read_text())
+    header["password"]["data"] = "tampered"
+    header_path.write_text(json.dumps(header))
+    assert vault.guard.check()  # The session identity alone does not authenticate it.
+    with pytest.raises(ContainerError, match="header changed"):
+        vault.create_backup(tmp_path / "backup")
+    assert not (tmp_path / "backup").exists()
+
+
+def test_create_requires_a_new_directory(tmp_path):
+    target = tmp_path / "empty"
+    target.mkdir()
+    with pytest.raises(ContainerError, match="already exists"):
+        Container.create(target, PASSWORD)
+    assert list(target.iterdir()) == []
+
+
+def test_invalid_passphrase_does_not_reserve_vault_directory(tmp_path):
+    target = tmp_path / "vault"
+    with pytest.raises(ContainerError, match="Password must"):
+        Container.create(target, "short")
+    assert not target.exists()
+
+
 def test_interrupted_commit_keeps_last_valid_file(tmp_path, monkeypatch):
     from secure_pendrive import engine
 

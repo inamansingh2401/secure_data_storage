@@ -246,15 +246,18 @@ class Container:
     @classmethod
     def create(cls, root: str | Path, password: str) -> tuple["Container", str]:
         root = Path(root)
-        if root.exists() and any(root.iterdir()):
-            raise ContainerError("Target directory is not empty")
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "chunks").mkdir()
         cid, mek, recovery, salt = (secrets.token_bytes(n) for n in (16, 32, 32, 16))
+        password_key = _password_key(password, salt)
+        # The final folder must be created exclusively. A pre-existing empty
+        # junction could otherwise redirect first-time setup after USB discovery.
+        if root.exists() or root.is_symlink():
+            raise ContainerError("Target directory already exists")
+        root.mkdir(parents=True, exist_ok=False)
+        (root / "chunks").mkdir()
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = {"format": FORMAT, "container_id": cid.hex(), "kdf": params,
                   "counter_auth": 1, "recovery_regenerations": 0}
-        header["password"] = _seal(_password_key(password, salt), cid, "password", mek, _encode(params) + _credential_aad(header))
+        header["password"] = _seal(password_key, cid, "password", mek, _encode(params) + _credential_aad(header))
         header["recovery"] = _seal(recovery, cid, "recovery", mek, _credential_aad(header))
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
@@ -614,7 +617,10 @@ class Container:
         manifest = self._manifest()
         staging.mkdir()
         (staging / "chunks").mkdir()
-        _atomic(staging / "header.json", _bounded_bytes(self.root / "header.json", MAX_HEADER_BYTES))
+        copied_header = _bounded_bytes(self.root / "header.json", MAX_HEADER_BYTES)
+        if not hmac.compare_digest(copied_header, _encode(self.header)):
+            raise ContainerError("Container header changed during backup")
+        _atomic(staging / "header.json", copied_header)
         slot_name = f"slot{manifest['generation'] % 2}.json"
         _atomic(staging / slot_name, _bounded_bytes(self.root / slot_name, MAX_MANIFEST_BYTES * 2))
         entries = list(manifest["files"].values())
@@ -641,6 +647,9 @@ class Container:
         staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
         try:
             self._copy_current_snapshot(staging)
+            if not hmac.compare_digest(_bounded_bytes(staging / "header.json", MAX_HEADER_BYTES),
+                                       _encode(self.header)):
+                raise ContainerError("Backup header changed before verification")
             Container(staging, self.cid, self.mek, self.header).verify()
             _replace_with_retry(staging, destination)
         finally:

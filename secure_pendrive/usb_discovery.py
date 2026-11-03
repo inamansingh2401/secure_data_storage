@@ -51,7 +51,7 @@ def inspect_drive(drive: Path) -> DriveVault:
         return DriveVault(root, tuple(vaults), False)
     target = root / "SafeVault"
     try:
-        can_create = not target.exists() or (target.is_dir() and not target.is_symlink() and not any(target.iterdir()))
+        can_create = not target.exists() and not target.is_symlink()
     except OSError:
         can_create = False
     return DriveVault(root, tuple(vaults), can_create)

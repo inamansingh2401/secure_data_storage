@@ -273,7 +273,7 @@ class VaultWindow(QMainWindow):
             self._show_auth_page(2)
         else:
             self.usb_status.setText(f"Cannot safely set up {drive.drive}")
-            self.usb_unavailable.setText("The drive could not be fully checked or its SafeVault folder already contains other files. No files were changed.")
+            self.usb_unavailable.setText("The drive could not be fully checked or a SafeVault folder already exists. No files were changed.")
             self._show_auth_page(3)
 
     def _show_auth_page(self, index: int):

@@ -94,3 +94,13 @@ def test_session_guard_locks_on_malformed_header(tmp_path):
     (vault.root / "header.json").write_text("[]")
     assert not vault.guard.check()
     assert vault.closed
+
+
+def test_session_guard_locks_when_chunks_directory_is_replaced(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", "correct horse")
+    (vault.root / "chunks").rename(vault.root / "old-chunks")
+    (vault.root / "chunks").mkdir()
+    assert not vault.guard.check()
+    assert vault.closed
+    with pytest.raises(ContainerError, match="locked"):
+        vault.import_file(tmp_path / "source")

@@ -13,7 +13,8 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop, "removable_drives", lambda: (tmp_path,))
     messages = []
     monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, body: messages.append((title, body)))
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, body: warnings.append(body))
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     source = tmp_path / "source.txt"
     source.write_text("encrypted round trip")
@@ -67,6 +68,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: next(restore_folders))
         monkeypatch.setattr(window, "_recovery_key", lambda: recovery)
         click("Restore Backup to New Folder")
+        assert not warnings, warnings
         restored = Container.unlock(backup_parent / "vault.backup.restored", password="correct horse")
         assert restored.list_files() == ["notes.txt"]
         restored.close()
@@ -99,6 +101,11 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         changed.close()
         with pytest.raises(Exception):
             Container.unlock(vault.root, password="correct horse")
+        window.shell.show_page("My Files")
+        window.files.setCurrentRow(1)
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("renamed.txt", True))
+        click("Rename")
+        assert vault.list_files() == ["renamed.txt"]
         window.shell.show_page("Dashboard")
         bell = next(button for button in window.dashboard.findChildren(QPushButton)
                     if button.toolTip().startswith("Notifications"))

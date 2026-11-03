@@ -12,6 +12,7 @@ def test_discovery_preserves_existing_drive_contents(tmp_path):
     assert fresh.vaults == ()
     assert fresh.can_create
     (tmp_path / "SafeVault").mkdir()
+    assert not inspect_drive(tmp_path).can_create
     (tmp_path / "SafeVault" / "other.txt").write_text("keep")
     assert not inspect_drive(tmp_path).can_create
     (tmp_path / "OldVault").mkdir()
