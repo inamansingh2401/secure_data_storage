@@ -33,6 +33,8 @@ def main() -> int:
     try:
         vault, _recovery = Container.create(folder / "vault", secrets.token_urlsafe(12))
         app = QApplication([])
+        # Closing the app's own "vault was locked" message must not end the probe.
+        app.setQuitOnLastWindowClosed(False)
         window = VaultWindow()
         window.vault = vault
         window.root = vault.root
