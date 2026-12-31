@@ -46,6 +46,10 @@ class OperationCancelled(ContainerError):
     """Raised by a progress callback to stop a long operation cleanly."""
 
 
+class SourceError(ContainerError):
+    """The file being imported cannot be read; the vault itself is fine."""
+
+
 class _Meter:
     """Count processed bytes and pass (done, total) to an optional callback.
 
@@ -179,6 +183,14 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
             if attempt == 5:
                 raise
             time.sleep(0.05 * (2 ** attempt))
+
+
+@contextmanager
+def _source_errors(source: Path):
+    try:
+        yield
+    except OSError as exc:
+        raise SourceError(f"Cannot read {source.name}: {exc.strerror or exc}") from exc
 
 
 @contextmanager
@@ -623,23 +635,115 @@ class Container:
         source = Path(source)
         name = _logical_path(name or source.name)
         manifest = self._manifest()
+        self._check_import_name(manifest, name)
+        try:
+            size = source.stat().st_size
+        except OSError as exc:
+            raise SourceError(f"Cannot read {source.name}: {exc.strerror or exc}") from exc
+        self._add_version(manifest, name, self._store(source, size, _Meter(progress, size)))
+        self._publish_import(manifest)
+
+    @_writer
+    def import_files(self, sources, folders=(), progress=None) -> list[tuple[str, str]]:
+        """Import (source, name) pairs and any missing folders in one commit.
+
+        Files that cannot be read or named are left out and returned with the
+        reason. Any other failure, or a cancel, adds nothing at all.
+        """
+        manifest = self._manifest()
+        skipped: list[tuple[str, str]] = []
+        changed = False
+        for folder in sorted(folders):
+            try:
+                folder = _logical_path(folder)
+                if folder in manifest.get("folders", []):
+                    continue
+                self._require_parent(manifest, folder)
+                if folder in manifest["files"]:
+                    raise ContainerError("A file with this name already exists")
+            except ContainerError as exc:
+                skipped.append((folder, str(exc)))
+                continue
+            manifest.setdefault("folders", []).append(folder)
+            changed = True
+        planned = []
+        for source, name in sources:
+            try:
+                name = _logical_path(name)
+                self._check_import_name(manifest, name)
+                planned.append((Path(source), name, Path(source).stat().st_size))
+            except ContainerError as exc:
+                skipped.append((name, str(exc)))
+            except OSError as exc:
+                skipped.append((name, exc.strerror or str(exc)))
+        added = []
+        try:
+            meter = _Meter(progress, sum(size for _, _, size in planned))
+            finished = 0
+            for source, name, size in planned:
+                try:
+                    entry = self._store(source, size, meter)
+                    added.append(entry)
+                    self._add_version(manifest, name, entry)
+                    changed = True
+                except SourceError as exc:
+                    self._check_session()  # A removed vault drive is not a bad source file.
+                    skipped.append((name, str(exc)))
+                finished += size
+                meter.add(finished - meter.done)
+        except BaseException:
+            for entry in added:
+                self._discard_chunks(entry["chunks"])
+            raise
+        if changed:
+            self._publish_import(manifest, added)
+        return skipped
+
+    def _check_import_name(self, manifest: dict, name: str) -> None:
         self._require_parent(manifest, name)
         if name in manifest.get("folders", []):
             raise ContainerError("Path is a folder")
+
+    @staticmethod
+    def _add_version(manifest: dict, name: str, entry: dict) -> None:
+        old = manifest["files"].get(name)
+        history = [] if old is None else old.get("history", []) + [old["current"]]
+        manifest["files"][name] = {"current": entry, "history": history}
+
+    def _publish_import(self, manifest: dict, added=()) -> None:
+        manifest["generation"] += 1
+        try:
+            self._commit(manifest)
+        except ContainerError:
+            # Raised only before anything is written, so nothing refers to these.
+            for entry in added:
+                self._discard_chunks(entry["chunks"])
+            raise
+
+    def _discard_chunks(self, names: list[str]) -> None:
+        for name in names:
+            try:
+                (self.root / "chunks" / name).unlink(missing_ok=True)
+            except OSError:
+                break
+
+    def _store(self, source: Path, size: int, meter: _Meter) -> dict:
+        """Encrypt one source into new chunks. No index refers to them yet."""
         version, fek = secrets.token_bytes(16), secrets.token_bytes(32)
-        size = source.stat().st_size
         count = max(1, (size + CHUNK - 1) // CHUNK)
         chunks = []
         try:
-            meter = _Meter(progress, size)
-            with source.open("rb") as stream:
+            with _source_errors(source):
+                stream = source.open("rb")
+            with stream:
                 total = 0
                 for i in range(count):
                     self._check_session()
-                    plain = stream.read(CHUNK)
+                    with _source_errors(source):
+                        plain = stream.read(CHUNK)
                     expected = min(CHUNK, size - total)
                     if len(plain) != expected:
-                        raise ContainerError("Source changed during import")
+                        raise SourceError("Source changed during import")
                     key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
                     aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + len(plain).to_bytes(4, "big")
                     chunk_name = version.hex() + f"-{i:016x}.bin"
@@ -647,23 +751,15 @@ class Container:
                     chunks.append(chunk_name)
                     total += len(plain)
                     meter.add(len(plain))
-                if stream.read(1) or total != size:
-                    raise ContainerError("Source changed during import")
+                with _source_errors(source):
+                    extra = stream.read(1)
+                if extra or total != size:
+                    raise SourceError("Source changed during import")
         except BaseException:
-            # No index refers to this version yet, so its chunks are only wasted space.
-            for chunk_name in chunks:
-                try:
-                    (self.root / "chunks" / chunk_name).unlink(missing_ok=True)
-                except OSError:
-                    break
+            self._discard_chunks(chunks)
             raise
-        old = manifest["files"].get(name)
-        history = [] if old is None else old.get("history", []) + [old["current"]]
-        entry = {"version": version.hex(), "size": size, "chunks": chunks,
-                 "fek": _seal(self.mek, self.cid, "fek", fek, version)}
-        manifest["files"][name] = {"current": entry, "history": history}
-        manifest["generation"] += 1
-        self._commit(manifest)
+        return {"version": version.hex(), "size": size, "chunks": chunks,
+                "fek": _seal(self.mek, self.cid, "fek", fek, version)}
 
     def read_file(self, name: str, destination: str | Path, progress=None) -> None:
         try:

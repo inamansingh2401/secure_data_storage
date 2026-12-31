@@ -44,9 +44,9 @@ def test_lock_while_import_dialog_is_open(window, tmp_path, monkeypatch):
 
     def choose(*_args):
         window.lock()
-        return str(source), ""
+        return [str(source)], ""
 
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", choose)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", choose)
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("new.txt", True))
     window.import_file()
     assert "locked" in window.warnings[-1]

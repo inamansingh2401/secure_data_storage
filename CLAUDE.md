@@ -49,6 +49,7 @@ Write order: chunks, then manifest. Every write is temp file + fsync + atomic re
 | `windows_service.py`, `service_protocol.py`, `service_ipc.py` | LocalSystem service sends only "arrival"/"removal" through a per-user pipe |
 | `uninstall_guard.py` | Asks for both credentials before uninstall |
 | `lock_state.py` | Marks vaults locked on purpose on a trusted laptop |
+| `bulk_import.py` | Plans a folder import: skips links, junctions, and the open vault. `Container.import_files` then adds everything in one commit |
 | `cli.py` | Command-line version; passphrase only, except `reset-password` |
 
 Auto-unlock: service event + volume event -> saved binding matches -> CNG challenge -> DPAPI secret -> MEK -> header MAC check.

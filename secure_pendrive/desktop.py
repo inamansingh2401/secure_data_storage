@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import hmac
+import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 from .engine import (Container, ContainerError, MAX_PASSWORD, MIN_PASSWORD, OperationCancelled,
                      check_new_password)
 from .arrival import ArrivalCorrelation
+from .bulk_import import plan_folder
 from .device_events import WindowsVolumeFilter
 from .dashboard_ui import (AuthShell, Dashboard, DETAIL_ROLE, DriveCombo, EdgeGrip, ProgressBox, RED,
                            STYLE, Shell, Shield, VaultList, action_row, card, content_page,
@@ -531,17 +533,19 @@ class VaultWindow(QMainWindow):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self.file_actions = []
-        for text, action in (("Import File", self.import_file), ("New Folder", self.new_folder),
+        for text, action in (("Import Files", self.import_file), ("Import Folder", self.import_folder),
+                             ("New Folder", self.new_folder),
                              ("Export", self.export_file), ("Rename", self.rename_file),
                              ("Move to Recycle Bin", self.trash_file)):
-            button = self._button(text, action, "primary" if text == "Import File" else "outline")
+            button = self._button(text, action, "primary" if text == "Import Files" else "outline")
+            button.setStyleSheet("padding-left:11px;padding-right:11px;")
             actions.addWidget(button)
-            if action not in (self.import_file, self.new_folder):
+            if action not in (self.import_file, self.import_folder, self.new_folder):
                 self.file_actions.append(button)
         actions.addStretch()
         files_layout.addLayout(actions)
         files_layout.addSpacing(14)
-        self.files = VaultList("No files yet. Choose Import File to encrypt your first one.")
+        self.files = VaultList("No files yet. Choose Import Files or Import Folder to encrypt your first ones.")
         self.files.setMinimumHeight(180)
         self.files.currentItemChanged.connect(self._update_actions)
         files_layout.addWidget(self.files, 1)
@@ -1028,8 +1032,11 @@ class VaultWindow(QMainWindow):
         return item.text()
 
     def import_file(self):
-        source, _ = QFileDialog.getOpenFileName(self, "Choose a file to import")
-        if source:
+        sources, _ = QFileDialog.getOpenFileNames(self, "Choose one or more files to import")
+        if len(sources) > 1:
+            self._import_several(sources)
+            return
+        for source in sources:
             name, ok = QInputDialog.getText(self, "Import file", "Name in the vault (use folder/name to place it in a folder):", text=Path(source).name)
             if ok:
                 try:
@@ -1039,6 +1046,81 @@ class VaultWindow(QMainWindow):
                     self._refresh()
                 except (ContainerError, OSError) as exc:
                     self._error(exc)
+
+    def _import_several(self, sources: list[str]):
+        top = "(top level)"
+        try:
+            choices = [top, *sorted(self._open_vault().list_folders())]
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
+            return
+        folder = top
+        if len(choices) > 1:
+            folder, ok = QInputDialog.getItem(self, "Import files", f"Put {len(sources)} files in:", choices, 0, False)
+            if not ok:
+                return
+        prefix = "" if folder == top else folder + "/"
+        self._import_many([(Path(source), prefix + Path(source).name) for source in sources], [], [],
+                          folder if prefix else "the top level of the vault")
+
+    def import_folder(self):
+        source = QFileDialog.getExistingDirectory(self, "Choose a folder to import")
+        if not source:
+            return
+        try:
+            vault = self._open_vault()
+            plan = self._run("Looking through the folder",
+                             lambda progress: plan_folder(source, vault.root, progress), vault)
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
+            return
+        if not plan.folders:
+            self._error(ContainerError(f"This folder cannot be imported: {plan.skipped[0][1]}"))
+            return
+        self._import_many(plan.files, plan.folders, plan.skipped, plan.folders[0])
+
+    def _import_many(self, files: list[tuple[Path, str]], folders: list[str],
+                     skipped: list[tuple[str, str]], where: str):
+        count = "1 file" if len(files) == 1 else f"{len(files)} files"
+        try:
+            vault = self._open_vault()
+            size = 0
+            for path, _name in files:
+                try:
+                    size += path.stat().st_size
+                except OSError:
+                    pass  # The import itself reports files it cannot read.
+            free = shutil.disk_usage(vault.root).free
+            if size > free:
+                raise ContainerError(f"Not enough space: these files need {format_size(size)}, "
+                                     f"but the drive has {format_size(free)} free")
+            existing = len(set(vault.list_files()).intersection(name for _path, name in files))
+            question = f"Import {count} ({format_size(size)}) into {where}?"
+            if existing:
+                question += (f"\n\n{existing} already in the vault will be saved as new versions. "
+                             "The earlier versions are kept.")
+            if QMessageBox.question(self, "Import files", question,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                                    ) != QMessageBox.StandardButton.Yes:
+                return
+            vault = self._open_vault()
+            failed = self._run(f"Importing {count}",
+                               lambda progress: vault.import_files(files, folders, progress), vault)
+            self._refresh()
+        except (ContainerError, OSError) as exc:
+            self._error(exc)
+            return
+        names = {name for _path, name in files}
+        done = len(files) - sum(name in names for name, _reason in failed)
+        message = f"Imported {done} of {count}." if done != len(files) else f"Imported {count}."
+        missed = [*skipped, *failed]
+        if not missed:
+            QMessageBox.information(self, "Safe Vault", message)
+            return
+        lines = [f"{name}: {reason}" for name, reason in missed[:8]]
+        if len(missed) > 8:
+            lines.append(f"…and {len(missed) - 8} more")
+        QMessageBox.warning(self, "Safe Vault", message + "\n\nLeft out:\n" + "\n".join(lines))
 
     def export_file(self):
         name = self._selected_file()

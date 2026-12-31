@@ -11,11 +11,13 @@ from .engine import Container, ContainerError
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Secure Pendrive experimental container; do not use for valuable data")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "list", "import", "export", "change-password", "reset-password", "regenerate-recovery",
+    for command in ("init", "list", "import", "import-folder", "export", "change-password", "reset-password", "regenerate-recovery",
                     "mkdir", "rename", "trash", "list-trash", "restore", "delete-permanently", "empty-trash", "versions", "restore-version",
                     "verify", "backup", "restore-backup", "register-host", "revoke-host"):
         p = sub.add_parser(command)
         p.add_argument("container")
+        if command == "import-folder":
+            p.add_argument("source")
         if command == "import":
             p.add_argument("source")
             p.add_argument("--name")
@@ -68,6 +70,16 @@ def main(argv=None):
                 print(name)
         elif args.command == "import":
             container.import_file(args.source, args.name)
+        elif args.command == "import-folder":
+            from .bulk_import import plan_folder
+
+            source = Path(args.source).resolve(strict=True)
+            plan = plan_folder(source, container.root)
+            missed = plan.skipped + container.import_files(plan.files, plan.folders)
+            for name, reason in missed:
+                print(f"Left out {name}: {reason}", file=sys.stderr)
+            print(f"Imported {source.name or source}")
+            return 1 if missed else 0
         elif args.command == "export":
             # The password used to unlock is required for each separate invocation.
             container.read_file(args.name, args.destination)

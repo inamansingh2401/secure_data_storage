@@ -21,6 +21,8 @@ Version 0.1.5 checks the copied credential header before publishing a backup, cr
 
 Version 0.1.6: the recovery key can export files and set a new passphrase after a forgotten one (`reset-password` in the CLI), while backups and copies made before the reset still need the old passphrase; a manual or inactivity lock on a trusted laptop needs a credential or a USB reconnect to reopen; a damaged index copy is reported instead of silently showing older files; new vaults authenticate their full header; Recycle Bin files can be permanently deleted to free drive space, although earlier backups still contain them; long file operations run in the background with progress and Cancel; and the desktop interface was reworked. Passphrases over 16 characters cannot be entered in 0.1.5 or earlier.
 
+Not yet in a published installer: several files, or a whole folder with its subfolders, can be imported at once. Each such import is saved in one step, so cancelling adds nothing. Links and unreadable files are left out and listed.
+
 Install with Python 3.11 or newer:
 
 ```powershell
@@ -34,6 +36,7 @@ Prototype commands (each asks for the password without echoing it):
 ```powershell
 .\.venv\Scripts\python.exe -m secure_pendrive.cli init .\demo.spv
 .\.venv\Scripts\python.exe -m secure_pendrive.cli import .\demo.spv .\example.txt
+.\.venv\Scripts\python.exe -m secure_pendrive.cli import-folder .\demo.spv .\photos
 .\.venv\Scripts\python.exe -m secure_pendrive.cli list .\demo.spv
 .\.venv\Scripts\python.exe -m secure_pendrive.cli export .\demo.spv example.txt .\restored.txt
 .\.venv\Scripts\python.exe -m secure_pendrive.cli change-password .\demo.spv

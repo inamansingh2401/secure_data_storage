@@ -21,7 +21,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
     destination = tmp_path / "exported.txt"
     backup_parent = tmp_path / "backups"
     backup_parent.mkdir()
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: ([str(source)], ""))
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(destination), ""))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(backup_parent))
 
@@ -48,7 +48,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
             assert window.shell.stack.currentWidget() is window.shell.pages[page]
         click("View All  →")
         assert window.shell.stack.currentWidget() is window.shell.pages["My Files"]
-        click("Import File")
+        click("Import Files")
         assert vault.list_files() == ["notes.txt"]
         click("New Folder")
         assert vault.list_folders() == ["docs"]
