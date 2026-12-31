@@ -444,7 +444,9 @@ class VaultWindow(QMainWindow):
         item = self.files.currentItem()
         for button in self.file_actions:
             button.setEnabled(item is not None and not item.text().endswith("/"))
-        self.restore_trash_button.setEnabled(self.trash_items.currentItem() is not None)
+        for button in (self.restore_trash_button, self.delete_trash_button):
+            button.setEnabled(self.trash_items.currentItem() is not None)
+        self.empty_trash_button.setEnabled(self.trash_items.count() > 0)
         self.restore_version_button.setEnabled(self.version_items.currentItem() is not None)
 
     def _show_open(self):
@@ -478,7 +480,11 @@ class VaultWindow(QMainWindow):
         bin_heading.addWidget(label("Recycle Bin", 18, bold=True))
         bin_heading.addStretch()
         self.restore_trash_button = self._button("Restore Selected File", self.restore_trash_file)
-        bin_heading.addWidget(self.restore_trash_button)
+        self.delete_trash_button = self._button("Delete Permanently", self.delete_trash_file, "danger")
+        self.empty_trash_button = self._button("Empty Recycle Bin", self.empty_trash, "danger")
+        bin_heading.setSpacing(8)
+        for button in (self.restore_trash_button, self.delete_trash_button, self.empty_trash_button):
+            bin_heading.addWidget(button)
         files_layout.addLayout(bin_heading)
         files_layout.addSpacing(10)
         self.trash_items = VaultList("Recycle Bin is empty.")
@@ -1033,6 +1039,37 @@ class VaultWindow(QMainWindow):
             self._open_vault().restore_from_trash(item_id)
             self._refresh()
         except (ContainerError, OSError) as exc:
+            self._error(exc)
+
+    def delete_trash_file(self):
+        item = self.trash_items.currentItem()
+        if item is not None:
+            self._delete_permanently([item.data(Qt.ItemDataRole.UserRole)], f'"{item.text()}"')
+
+    def empty_trash(self):
+        items = [self.trash_items.item(row).data(Qt.ItemDataRole.UserRole)
+                 for row in range(self.trash_items.count())]
+        if items:
+            self._delete_permanently(items, "1 file" if len(items) == 1 else f"all {len(items)} files")
+
+    def _delete_permanently(self, item_ids: list[str], what: str):
+        answer = QMessageBox.question(
+            self, "Delete permanently",
+            f"Permanently delete {what} from the Recycle Bin, including saved versions? This cannot be undone. "
+            "Backups made earlier still contain the files.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            vault = self._open_vault()
+            with self._busy():
+                freed = vault.delete_from_trash(*item_ids)
+            self._refresh()
+            QMessageBox.information(self, "Safe Vault", f"Permanently deleted. {format_size(freed)} freed on the drive.")
+        except (ContainerError, OSError) as exc:
+            if self.vault is not None and not self.vault.closed:
+                self._refresh()
             self._error(exc)
 
     def restore_selected_version(self):

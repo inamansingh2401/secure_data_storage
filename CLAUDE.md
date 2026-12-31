@@ -78,7 +78,7 @@ UI tests run only on Windows. On Linux they skip, and `test_host_binding.py::tes
 - F10. **Export errors** now name the real cause, such as a full disk.
 
 ### Open: medium
-- F6. **Space is never reclaimed.** No permanent delete, empty bin, or version pruning. Failed imports leave orphan chunks. *Reproduced (orphans).*
+- F6. **Space is only partly reclaimed.** `delete_from_trash` permanently deletes Recycle Bin items: it rewrites both slots before unlinking chunks (keep that order) and refuses if `index_damaged`. Still open: no version pruning, and failed imports or an interrupted delete leave orphan chunks. *Reproduced (orphans).*
 - F7. **Long operations block the UI thread** (Argon2, import, export, verify, backup, restore). Large files show "Not Responding". A wait cursor was added; worker threads are still needed.
 - F9. **Fixed Argon2 parameters.** `unlock` rejects any others, so the cost cannot be raised without a format migration.
 - F11. **The host challenge adds little.** The same process creates, signs, and checks it; the real protection is DPAPI, so malware running as the user can open the vault.

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import time
@@ -30,6 +31,7 @@ ARGON_TIME = 3
 ARGON_LANES = 4
 ZERO_NONCE = bytes(12)
 LABEL = b"SPV1-prototype\0"
+_CHUNK_NAME = re.compile(r"[0-9a-f]{32}-[0-9a-f]{16}\.bin")
 MIN_PASSWORD = 10
 MAX_PASSWORD = 64
 _COMMON_STEMS = ("password", "passphrase", "qwerty", "letmein", "welcome", "iloveyou", "admin", "safevault")
@@ -517,6 +519,51 @@ class Container:
         manifest["generation"] += 1
         self._commit(manifest)
         return path
+
+    @_writer
+    def delete_from_trash(self, *item_ids: str) -> int:
+        """Permanently delete Recycle Bin items and their saved versions.
+
+        Returns the bytes freed on the drive. Existing backups and copies of the
+        vault are not affected and can still contain these files.
+        """
+        manifest = self._manifest()
+        if self.index_damaged:
+            # The damaged copy may have been newer and still need these chunks.
+            raise ContainerError("One index copy is damaged. Restore from a backup before deleting permanently")
+        trash = manifest.get("trash", {})
+        if not item_ids or any(item_id not in trash for item_id in item_ids):
+            raise ContainerError("Trash item does not exist")
+
+        def chunk_names(records) -> set[str]:
+            return {name for record in records for version in (record["current"], *record.get("history", []))
+                    for name in version["chunks"]}
+
+        doomed = chunk_names(trash.pop(item_id)["file"] for item_id in set(item_ids))
+        doomed -= chunk_names([*manifest["files"].values(), *(item["file"] for item in trash.values())])
+        if not all(_CHUNK_NAME.fullmatch(name) for name in doomed):
+            raise ContainerError("Invalid chunk reference")
+        # Replace both slots first. Otherwise falling back to the older one could
+        # bring back an entry whose chunks are already gone.
+        for _ in range(2):
+            manifest["generation"] += 1
+            self._commit(manifest)
+        freed = 0
+        failed = False
+        for name in sorted(doomed):
+            self._check_session()
+            path = self.root / "chunks" / name
+            try:
+                size = path.lstat().st_size
+                path.unlink()
+                freed += size
+            except FileNotFoundError:
+                continue
+            except OSError:
+                failed = True
+        if failed:
+            raise ContainerError("Deleted from the vault, but some drive space could not be freed")
+        return freed
 
     def version_count(self, path: str) -> int:
         path = _logical_path(path)

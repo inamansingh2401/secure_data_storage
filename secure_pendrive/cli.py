@@ -12,7 +12,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Secure Pendrive experimental container; do not use for valuable data")
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "list", "import", "export", "change-password", "reset-password", "regenerate-recovery",
-                    "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version",
+                    "mkdir", "rename", "trash", "list-trash", "restore", "delete-permanently", "empty-trash", "versions", "restore-version",
                     "verify", "backup", "restore-backup", "register-host", "revoke-host"):
         p = sub.add_parser(command)
         p.add_argument("container")
@@ -27,7 +27,7 @@ def main(argv=None):
         if command == "rename":
             p.add_argument("old")
             p.add_argument("new")
-        if command == "restore":
+        if command in ("restore", "delete-permanently"):
             p.add_argument("item_id")
         if command == "restore-version":
             p.add_argument("path")
@@ -91,6 +91,17 @@ def main(argv=None):
                 print(f"{item_id}  {path}")
         elif args.command == "restore":
             print(container.restore_from_trash(args.item_id))
+        elif args.command in ("delete-permanently", "empty-trash"):
+            items = container.list_trash()
+            chosen = list(items) if args.command == "empty-trash" else [args.item_id]
+            if not chosen:
+                print("Recycle Bin is already empty")
+                return 0
+            for item_id in chosen:
+                print(items.get(item_id, item_id))
+            if input("Permanently delete the above? This cannot be undone. Type DELETE: ") != "DELETE":
+                raise ContainerError("Nothing was deleted")
+            print(f"Freed {container.delete_from_trash(*chosen)} bytes")
         elif args.command == "versions":
             print(container.version_count(args.path))
         elif args.command == "restore-version":
