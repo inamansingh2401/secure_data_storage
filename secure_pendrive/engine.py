@@ -11,6 +11,7 @@ import secrets
 import shutil
 import time
 import unicodedata
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path, PurePosixPath
 
@@ -29,6 +30,10 @@ ARGON_TIME = 3
 ARGON_LANES = 4
 ZERO_NONCE = bytes(12)
 LABEL = b"SPV1-prototype\0"
+MIN_PASSWORD = 10
+MAX_PASSWORD = 64
+_COMMON_STEMS = ("password", "passphrase", "qwerty", "letmein", "welcome", "iloveyou", "admin", "safevault")
+_SEQUENCES = ("abcdefghijklmnopqrstuvwxyz", "01234567890123456789", "qwertyuiopasdfghjklzxcvbnm")
 
 
 class ContainerError(Exception):
@@ -86,9 +91,25 @@ def _derive(parent: bytes, container_id: bytes, role: bytes, identity: bytes) ->
 
 def _password_key(password: str, salt: bytes) -> bytes:
     password = unicodedata.normalize("NFC", password)
-    if not 10 <= len(password) <= 16 or any(unicodedata.category(c).startswith("C") for c in password):
-        raise ContainerError("Password must contain 10–16 non-control characters")
+    if (not MIN_PASSWORD <= len(password) <= MAX_PASSWORD or
+            any(unicodedata.category(c).startswith("C") for c in password)):
+        raise ContainerError(f"Password must contain {MIN_PASSWORD}–{MAX_PASSWORD} non-control characters")
     return hash_secret_raw(password.encode("utf-8"), salt, ARGON_TIME, ARGON_MEMORY_KIB, ARGON_LANES, 32, Type.ID)
+
+
+def check_new_password(password: str) -> None:
+    """Reject trivially guessable choices for a new password.
+
+    Applied only when a password is set, so existing vaults still open.
+    """
+    text = unicodedata.normalize("NFC", password).casefold()
+    if len(text) < MIN_PASSWORD:
+        return  # _password_key reports the length rule.
+    letters = "".join(c for c in text if c.isalnum())
+    stem = letters.strip("0123456789")
+    if (len(set(text)) < 5 or stem in _COMMON_STEMS or
+            any(letters in run or letters in run[::-1] for run in _SEQUENCES)):
+        raise ContainerError("Choose a less predictable password, for example several unrelated words")
 
 
 def _seal(parent: bytes, cid: bytes, role: str, plaintext: bytes, aad_extra: bytes = b"") -> dict:
@@ -130,6 +151,15 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
             if attempt == 5:
                 raise
             time.sleep(0.05 * (2 ** attempt))
+
+
+@contextmanager
+def _export_errors():
+    """Report a full or read-only destination as such, not as vault damage."""
+    try:
+        yield
+    except OSError as exc:
+        raise ContainerError(f"Could not write the exported file: {exc.strerror or exc}") from exc
 
 
 def _recovery_text(secret: bytes) -> str:
@@ -222,6 +252,7 @@ class Container:
         self.root, self.cid, self.mek, self.header = root, cid, mek, header
         self.closed = False
         self.guard = None
+        self.index_damaged = False
 
     def _check_session(self) -> None:
         if self.closed:
@@ -247,6 +278,7 @@ class Container:
     def create(cls, root: str | Path, password: str) -> tuple["Container", str]:
         root = Path(root)
         cid, mek, recovery, salt = (secrets.token_bytes(n) for n in (16, 32, 32, 16))
+        check_new_password(password)
         password_key = _password_key(password, salt)
         # The final folder must be created exclusively. A pre-existing empty
         # junction could otherwise redirect first-time setup after USB discovery.
@@ -256,9 +288,10 @@ class Container:
         (root / "chunks").mkdir()
         params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
         header = {"format": FORMAT, "container_id": cid.hex(), "kdf": params,
-                  "counter_auth": 1, "recovery_regenerations": 0}
+                  "counter_auth": 1, "recovery_regenerations": 0, "header_mac_version": 1}
         header["password"] = _seal(password_key, cid, "password", mek, _encode(params) + _credential_aad(header))
         header["recovery"] = _seal(recovery, cid, "recovery", mek, _credential_aad(header))
+        _set_header_auth(header, mek, cid)
         _atomic(root / "header.json", _encode(header))
         obj = cls(root, cid, mek, header)
         obj._commit({"files": {}, "folders": [], "trash": {}, "generation": 0})
@@ -296,9 +329,9 @@ class Container:
 
     @classmethod
     def _unlock_registered_host(cls, root: str | Path) -> "Container":
-        """Exercise the host proof and MEK envelope; device gating is still pending.
+        """Open the vault with this laptop's host credentials.
 
-        This is intentionally absent from the desktop and CLI unlock flows.
+        Callers must first check device arrival, the service, and the binding.
         """
         from .host_secret import HostSecretStore
         from .host_signing import CngSigningKey, HostChallenge, key_name
@@ -342,6 +375,7 @@ class Container:
     def _manifest(self) -> dict:
         self._check_session()
         slots = []
+        damaged = False
         for name in ("slot0.json", "slot1.json"):
             path = self.root / name
             if path.exists():
@@ -349,12 +383,17 @@ class Container:
                     rec = json.loads(_bounded_bytes(path, MAX_MANIFEST_BYTES * 2))
                     plain = _open(self.mek, self.cid, "manifest", rec["envelope"])
                     if len(plain) > MAX_MANIFEST_BYTES:
-                        continue
+                        raise ContainerError("Container index exceeds size limit")
                     data = json.loads(plain)
                     if data["generation"] == rec["generation"] and isinstance(data["files"], dict):
                         slots.append(data)
+                    else:
+                        damaged = True
                 except Exception:
-                    continue
+                    damaged = True
+        # Slots are replaced atomically, so an unreadable one means damage. It may
+        # have held the newest state; callers must not present this as healthy.
+        self.index_damaged = damaged
         if not slots:
             raise ContainerError("No valid committed manifest")
         return max(slots, key=lambda x: x["generation"])
@@ -548,9 +587,13 @@ class Container:
             if count != max(1, (size + CHUNK - 1) // CHUNK):
                 raise ContainerError("Invalid chunk count")
             destination = Path(destination)
+            if not destination.parent.is_dir():
+                raise ContainerError("The export folder does not exist")
             tmp = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
             try:
-                with tmp.open("xb") as out:
+                with _export_errors():
+                    out = tmp.open("xb")
+                with out:
                     total = 0
                     for i, chunk_name in enumerate(entry["chunks"]):
                         self._check_session()
@@ -563,14 +606,17 @@ class Container:
                         plain = AESGCM(key).decrypt(ZERO_NONCE, cipher, aad)
                         if len(plain) != expected:
                             raise ContainerError("Invalid chunk length")
-                        out.write(plain)
+                        with _export_errors():
+                            out.write(plain)
                         total += len(plain)
-                    out.flush()
-                    os.fsync(out.fileno())
+                    with _export_errors():
+                        out.flush()
+                        os.fsync(out.fileno())
                 if total != size:
                     raise ContainerError("Invalid file length")
                 self._check_session()
-                _replace_with_retry(tmp, destination)
+                with _export_errors():
+                    _replace_with_retry(tmp, destination)
             finally:
                 tmp.unlink(missing_ok=True)
         except ContainerError:
@@ -680,6 +726,19 @@ class Container:
             if staging.exists():
                 shutil.rmtree(staging)
 
+    def _replace_password(self, header: dict, new: str) -> None:
+        check_new_password(new)
+        salt = secrets.token_bytes(16)
+        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
+        header = dict(header)
+        header["kdf"] = params
+        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek,
+                                   _encode(params) + _credential_aad(header))
+        if "header_mac_version" in header:
+            _set_header_auth(header, self.mek, self.cid)
+        _atomic(self.root / "header.json", _encode(header))
+        self.header = header
+
     @_writer
     def change_password(self, current: str, new: str) -> None:
         verified = Container.unlock(self.root, password=current)
@@ -692,10 +751,9 @@ class Container:
 
     @_writer
     def reset_password(self, recovery: str, new: str) -> None:
-        """Replace a forgotten password after checking the recovery key.
+        """Set a new password after a forgotten one, authorised by the recovery key.
 
-        The recovery key, master key, and trusted host stay unchanged. Copied
-        older vault snapshots still accept the former password.
+        The recovery key already unwraps the MEK, so this grants no extra access.
         """
         verified = Container.unlock(self.root, recovery=recovery)
         try:
@@ -704,18 +762,6 @@ class Container:
             self._replace_password(verified.header, new)
         finally:
             verified.close()
-
-    def _replace_password(self, current_header: dict, new: str) -> None:
-        """Publish a new password envelope; the caller has checked a credential."""
-        salt = secrets.token_bytes(16)
-        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
-        header = dict(current_header)
-        header["kdf"] = params
-        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
-        if "header_mac_version" in header:
-            _set_header_auth(header, self.mek, self.cid)
-        _atomic(self.root / "header.json", _encode(header))
-        self.header = header
 
     @_writer
     def regenerate_recovery(self, current_password: str) -> str:

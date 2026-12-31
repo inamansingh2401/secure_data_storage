@@ -315,7 +315,8 @@ def test_legacy_prototype_header_upgrades_on_recovery_rotation(tmp_path):
 
     vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
     header = dict(vault.header)
-    header.pop("counter_auth")
+    for field in ("counter_auth", "header_mac_version", "header_mac"):
+        header.pop(field)
     params = header["kdf"]
     password_key = engine._password_key(PASSWORD, engine._un64(params["salt"]))
     header["password"] = engine._seal(password_key, vault.cid, "password", vault.mek, engine._encode(params))
@@ -325,3 +326,77 @@ def test_legacy_prototype_header_upgrades_on_recovery_rotation(tmp_path):
     assert Container.unlock(vault.root, recovery=recovery).mek == legacy.mek
     updated_recovery = legacy.regenerate_recovery(PASSWORD)
     assert Container.unlock(vault.root, recovery=updated_recovery).header["counter_auth"] == 1
+
+
+def test_recovery_key_resets_forgotten_password(tmp_path):
+    vault, recovery = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "source.txt"
+    source.write_text("kept")
+    vault.import_file(source)
+    vault.close()
+    opened = Container.unlock(tmp_path / "vault", recovery=recovery)
+    _, other_recovery = Container.create(tmp_path / "other", PASSWORD)
+    with pytest.raises(ContainerError):
+        opened.reset_password(other_recovery, "a brand new secret")
+    opened.reset_password(recovery, "a brand new secret")
+    with pytest.raises(ContainerError):
+        Container.unlock(opened.root, password=PASSWORD)
+    again = Container.unlock(opened.root, password="a brand new secret")
+    again.read_file("source.txt", tmp_path / "out.txt")
+    assert (tmp_path / "out.txt").read_text() == "kept"
+    Container.unlock(opened.root, recovery=recovery).close()
+
+
+@pytest.mark.parametrize("weak", ["aaaaaaaaaa", "1234567890", "password1234", "Password!!1", "qwertyuiop", "0987654321"])
+def test_predictable_new_password_rejected(tmp_path, weak):
+    with pytest.raises(ContainerError, match="less predictable"):
+        Container.create(tmp_path / "vault", weak)
+    assert not (tmp_path / "vault").exists()
+
+
+def test_password_length_limits(tmp_path):
+    long = "seven quiet otters borrow the lighthouse keys before winter now!"
+    assert len(long) == 64
+    vault, _ = Container.create(tmp_path / "vault", long)
+    Container.unlock(vault.root, password=long).close()
+    with pytest.raises(ContainerError, match="Password must"):
+        vault.change_password(long, long + "x")
+
+
+def test_damaged_newest_index_is_reported(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    vault.create_folder("one")
+    vault.create_folder("two")
+    assert not vault.index_damaged
+    newest = vault._manifest()["generation"] % 2
+    (vault.root / f"slot{newest}.json").write_text("damaged")
+    reopened = Container.unlock(vault.root, password=PASSWORD)
+    assert reopened.index_damaged
+    assert reopened.list_folders() == ["one"]
+
+
+def test_new_vault_header_is_authenticated(tmp_path):
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    path = vault.root / "header.json"
+    header = json.loads(path.read_text())
+    header["unexpected"] = True
+    path.write_text(json.dumps(header))
+    with pytest.raises(ContainerError, match="authentication failed"):
+        Container.unlock(vault.root, password=PASSWORD)
+
+
+def test_export_write_failure_is_not_reported_as_damage(tmp_path, monkeypatch):
+    from secure_pendrive import engine
+
+    vault, _ = Container.create(tmp_path / "vault", PASSWORD)
+    source = tmp_path / "source.txt"
+    source.write_text("data")
+    vault.import_file(source)
+
+    def full(_descriptor):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(engine.os, "fsync", full)
+    with pytest.raises(ContainerError, match="No space left"):
+        vault.read_file("source.txt", tmp_path / "out.txt")
+    assert not (tmp_path / "out.txt").exists()

@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
                                QLabel, QLineEdit, QMessageBox, QVBoxLayout)
 
+from .dashboard_ui import STYLE
 from .engine import Container, ContainerError
 from .host_binding import HostBinding, HostBindingStore
 from .host_secret import HostSecretStore
@@ -44,6 +45,7 @@ class _CredentialDialog(QDialog):
         super().__init__()
         self.binding, self.path = binding, path
         self.setWindowTitle("Safe Vault uninstall")
+        self.setStyleSheet(STYLE)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"To uninstall, revoke the trusted host for:\n{path}\n"
                                 "Encrypted files on the pendrive will be kept."))
@@ -52,7 +54,7 @@ class _CredentialDialog(QDialog):
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.recovery = QLineEdit()
         self.recovery.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Current password:", self.password)
+        form.addRow("Current passphrase:", self.password)
         form.addRow("Recovery key:", self.recovery)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |

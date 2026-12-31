@@ -39,14 +39,11 @@ def main(argv=None):
         if args.command == "reset-password":
             recovery = getpass.getpass("Recovery key: ")
             container = Container.unlock(args.container, recovery=recovery)
-            try:
-                new = getpass.getpass("New password: ")
-                if new != getpass.getpass("Confirm new password: "):
-                    raise ContainerError("Passwords do not match")
-                container.reset_password(recovery, new)
-            finally:
-                container.close()
-            print("Password reset; the recovery key is unchanged. Older backups still need the old password.")
+            new = getpass.getpass("New password: ")
+            if new != getpass.getpass("Confirm new password: "):
+                raise ContainerError("Passwords do not match")
+            container.reset_password(recovery, new)
+            print("New password set; the recovery key still works")
             return 0
         password = getpass.getpass("Password: ")
         if args.command == "init":
@@ -62,6 +59,8 @@ def main(argv=None):
             Container.restore_backup(args.container, args.destination, password, recovery)
             return 0
         container = Container.unlock(args.container, password=password)
+        if container.index_damaged:
+            print("Warning: one index copy is damaged; the most recent changes may be missing", file=sys.stderr)
         if args.command == "list":
             for name in container.list_folders():
                 print(name + "/")
@@ -98,6 +97,8 @@ def main(argv=None):
             container.restore_version(args.path, args.history_index)
         elif args.command == "verify":
             container.verify()
+            if container.index_damaged:
+                raise ContainerError("Files verified, but one index copy is damaged")
             print("Current committed files and versions verified")
         elif args.command == "backup":
             container.create_backup(args.destination)

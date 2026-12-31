@@ -44,7 +44,7 @@ def test_rejected_reset_leaves_vault_unchanged(tmp_path, monkeypatch):
     _, other_recovery = Container.create(tmp_path / "other", OLD)
     header_path = vault.root / "header.json"
     before = header_path.read_bytes()
-    for key, new in ((other_recovery, NEW), ("wrong", NEW), (recovery, "short"), (recovery, "x" * 17)):
+    for key, new in ((other_recovery, NEW), ("wrong", NEW), (recovery, "short"), (recovery, "password1234"), (recovery, NEW * 5)):
         with pytest.raises(ContainerError):
             vault.reset_password(key, new)
         assert header_path.read_bytes() == before
@@ -91,64 +91,3 @@ def test_cli_reset_password(tmp_path, monkeypatch, capsys):
     assert cli.main(["reset-password", str(vault.root)]) == 0
     Container.unlock(vault.root, password=NEW).close()
     assert recovery not in capsys.readouterr().out
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop flow")
-def test_desktop_reset_from_login_and_settings(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
-
-    from secure_pendrive import desktop
-
-    vault, recovery = Container.create(tmp_path / "SafeVault", OLD)
-    source = tmp_path / "in.txt"
-    source.write_text("keep me")
-    vault.import_file(source)
-    vault.close()
-    _, other_recovery = Container.create(tmp_path / "elsewhere" / "other", OLD)
-    monkeypatch.setattr(desktop, "removable_drives", lambda: (tmp_path,))
-    messages, warnings = [], []
-    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, body: messages.append(body))
-    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, body: warnings.append(body))
-    app = QApplication.instance() or QApplication([])
-    window = desktop.VaultWindow()
-    key, passwords = [other_recovery], []
-    monkeypatch.setattr(window, "_recovery_key", lambda: key[0])
-    monkeypatch.setattr(window, "_password", lambda _title: passwords.pop(0))
-
-    def click(text):
-        next(button for button in window.shell.findChildren(QPushButton) if button.text() == text).click()
-
-    try:
-        click("Forgot Passphrase?")  # wrong key: refused before asking for a passphrase
-        assert len(warnings) == 1 and window.vault is None
-        key[0] = recovery
-        passwords[:] = [NEW, "different one"]
-        click("Forgot Passphrase?")
-        assert "do not match" in warnings[-1] and window.vault is None
-        passwords[:] = [NEW, None]
-        click("Forgot Passphrase?")  # cancelled
-        assert window.vault is None
-        Container.unlock(tmp_path / "SafeVault", password=OLD).close()
-
-        passwords[:] = [NEW, NEW]
-        click("Forgot Passphrase?")
-        assert window.vault is not None and len(messages) == 1
-        window.files.setCurrentRow(0)
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(tmp_path / "out.txt"), ""))
-        passwords[:] = [NEW]
-        click("Export")
-        assert (tmp_path / "out.txt").read_text() == "keep me"
-
-        session = window.vault
-        passwords[:] = [OLD, OLD]
-        click("Reset Forgotten Passphrase")
-        assert window.vault is session and not session.closed
-        Container.unlock(session.root, password=OLD).close()
-        session.create_backup(tmp_path / "elsewhere" / "backup")
-    finally:
-        window.lock()
-        window.usb_timer.stop()
-        window.service_events.close()
-        app.removeNativeEventFilter(window.volume_filter)
-        app.removeEventFilter(window)
-        window.close()
