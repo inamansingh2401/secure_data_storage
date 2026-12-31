@@ -686,17 +686,36 @@ class Container:
         try:
             if not hmac.compare_digest(verified.mek, self.mek):
                 raise ContainerError("Wrong current password")
-            salt = secrets.token_bytes(16)
-            params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
-            header = dict(verified.header)
-            header["kdf"] = params
-            header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
-            if "header_mac_version" in header:
-                _set_header_auth(header, self.mek, self.cid)
-            _atomic(self.root / "header.json", _encode(header))
-            self.header = header
+            self._replace_password(verified.header, new)
         finally:
             verified.close()
+
+    @_writer
+    def reset_password(self, recovery: str, new: str) -> None:
+        """Replace a forgotten password after checking the recovery key.
+
+        The recovery key, master key, and trusted host stay unchanged. Copied
+        older vault snapshots still accept the former password.
+        """
+        verified = Container.unlock(self.root, recovery=recovery)
+        try:
+            if not hmac.compare_digest(verified.mek, self.mek):
+                raise ContainerError("Recovery key does not match this container")
+            self._replace_password(verified.header, new)
+        finally:
+            verified.close()
+
+    def _replace_password(self, current_header: dict, new: str) -> None:
+        """Publish a new password envelope; the caller has checked a credential."""
+        salt = secrets.token_bytes(16)
+        params = {"memory_kib": ARGON_MEMORY_KIB, "time": ARGON_TIME, "lanes": ARGON_LANES, "salt": _b64(salt)}
+        header = dict(current_header)
+        header["kdf"] = params
+        header["password"] = _seal(_password_key(new, salt), self.cid, "password", self.mek, _encode(params) + _credential_aad(header))
+        if "header_mac_version" in header:
+            _set_header_auth(header, self.mek, self.cid)
+        _atomic(self.root / "header.json", _encode(header))
+        self.header = header
 
     @_writer
     def regenerate_recovery(self, current_password: str) -> str:

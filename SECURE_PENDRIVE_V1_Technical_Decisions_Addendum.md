@@ -42,7 +42,7 @@ Replacing the trusted laptop requires current password and recovery key, removes
 
 ## 4. Recovery, lockout, and reset
 
-The recovery key can independently unwrap the MEK, as specified in the original key hierarchy. Recovery-key regeneration requires the current password, increments a counter from zero to three after initial setup, and atomically replaces the recovery envelope. The latest committed state accepts only the current key. Old copied states can still accept their old keys. Lost-drive restore and host replacement continue to require both password and recovery key as stated in the original requirements.
+The recovery key can independently unwrap the MEK, as specified in the original key hierarchy. It can also reset a forgotten password by replacing the password envelope with a new salt and envelope ID. Recovery-key regeneration requires the current password, increments a counter from zero to three after initial setup, and atomically replaces the recovery envelope. The latest committed state accepts only the current key. Old copied states can still accept their old keys. Lost-drive restore and host replacement continue to require both password and recovery key as stated in the original requirements.
 
 On non-trusted hosts, the app records failed attempts and enforces the 24-hour wait after three failures. It also checks for clock changes and authenticated state inconsistency and fails closed in the official app. This discourages casual repeated attempts. An attacker with a copied container can guess offline or roll back all local state, so this is not a cryptographic rate limit. A trusted-host reconnection may restore access only according to the original policy, with the exact UX state machine tested before release.
 

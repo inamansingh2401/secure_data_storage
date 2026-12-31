@@ -28,7 +28,7 @@ Encode passwords as UTF-8 after one specified Unicode normalization rule. Do not
 
 Generate the recovery key as 256 random bits, render it in a human-copyable grouped encoding with checksum, and require the user to confirm it during setup. Its wrapping key should be derived with a domain-separated KDF from the decoded random value, not by interpreting the display text as an AES key. The checksum detects transcription errors; it is not authentication.
 
-Password change unwraps the existing MEK with the current password and atomically replaces only the password envelope. Recovery-key regeneration unwraps the existing MEK with the current password, creates a new random recovery secret, and atomically replaces the recovery envelope. The previous key stops working against the latest committed metadata, but remains effective against an attacker-held old snapshot. **Decision needed:** define whether the recovery key may reset a forgotten password and define the three-generation counting rule.
+Password change unwraps the existing MEK with the current password and atomically replaces only the password envelope. Recovery-key regeneration unwraps the existing MEK with the current password, creates a new random recovery secret, and atomically replaces the recovery envelope. The previous key stops working against the latest committed metadata, but remains effective against an attacker-held old snapshot. The recovery key may reset a forgotten password: it unwraps the existing MEK and atomically replaces only the password envelope. **Decision needed:** define the three-generation counting rule.
 
 ## 4. Container and envelope format
 

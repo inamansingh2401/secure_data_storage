@@ -11,7 +11,7 @@ from .engine import Container, ContainerError
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Secure Pendrive experimental container; do not use for valuable data")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "list", "import", "export", "change-password", "regenerate-recovery",
+    for command in ("init", "list", "import", "export", "change-password", "reset-password", "regenerate-recovery",
                     "mkdir", "rename", "trash", "list-trash", "restore", "versions", "restore-version",
                     "verify", "backup", "restore-backup", "register-host", "revoke-host"):
         p = sub.add_parser(command)
@@ -36,6 +36,18 @@ def main(argv=None):
             p.add_argument("destination")
     args = parser.parse_args(argv)
     try:
+        if args.command == "reset-password":
+            recovery = getpass.getpass("Recovery key: ")
+            container = Container.unlock(args.container, recovery=recovery)
+            try:
+                new = getpass.getpass("New password: ")
+                if new != getpass.getpass("Confirm new password: "):
+                    raise ContainerError("Passwords do not match")
+                container.reset_password(recovery, new)
+            finally:
+                container.close()
+            print("Password reset; the recovery key is unchanged. Older backups still need the old password.")
+            return 0
         password = getpass.getpass("Password: ")
         if args.command == "init":
             confirm = getpass.getpass("Confirm password: ")

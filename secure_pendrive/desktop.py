@@ -132,6 +132,10 @@ class VaultWindow(QMainWindow):
         self.login_action.setObjectName("primary")
         self.login_action.clicked.connect(self.unlock_selected_usb)
         login_layout.addWidget(self.login_action)
+        forgot = QPushButton("Forgot Passphrase?")
+        forgot.setObjectName("outline")
+        forgot.clicked.connect(self.reset_selected_usb)
+        login_layout.addWidget(forgot)
         self.auth_pages.addWidget(login)
         signup = QWidget()
         signup_layout = QVBoxLayout(signup)
@@ -378,6 +382,10 @@ class VaultWindow(QMainWindow):
         change_password.setObjectName("outline")
         change_password.clicked.connect(self.change_passphrase)
         settings_card_layout.addWidget(change_password)
+        reset_password = QPushButton("Reset Forgotten Passphrase")
+        reset_password.setObjectName("outline")
+        reset_password.clicked.connect(self.reset_passphrase)
+        settings_card_layout.addWidget(reset_password)
         rotate_recovery = QPushButton("Generate New Recovery Key")
         rotate_recovery.setObjectName("outline")
         rotate_recovery.clicked.connect(self.rotate_recovery_key)
@@ -525,18 +533,83 @@ class VaultWindow(QMainWindow):
                                          QLineEdit.EchoMode.Password)
         return value if ok else None
 
+    def _new_passphrase(self) -> str | None:
+        new = self._password("New passphrase (10–16 characters)")
+        if new is None:
+            return None
+        confirmation = self._password("Confirm new passphrase")
+        if confirmation is None:
+            return None
+        if new != confirmation:
+            self._error(ContainerError("Passphrases do not match"))
+            return None
+        return new
+
+    def _reset_with_recovery(self, root: Path) -> Container | None:
+        """Reset the password at root and return a new unlocked session."""
+        recovery = self._recovery_key()
+        if recovery is None:
+            return None
+        vault = None
+        try:
+            # Reject a wrong key before asking for a new passphrase, without
+            # leaving a session open while the dialogs are showing.
+            Container.unlock(root, recovery=recovery).close()
+            new = self._new_passphrase()
+            if new is None:
+                return None
+            vault = Container.unlock(root, recovery=recovery)
+            vault.reset_password(recovery, new)
+            return vault
+        except (ContainerError, OSError) as exc:
+            if vault is not None:
+                vault.close()
+            self._error(exc)
+            return None
+
+    def _show_reset_done(self):
+        QMessageBox.information(
+            self, "Safe Vault",
+            "Passphrase reset. Use the new passphrase at next unlock. Your recovery key still works. "
+            "Backups made before this reset still need the old passphrase to restore.")
+
+    def reset_passphrase(self):
+        """Reset from Settings, keeping the present session open."""
+        session = self.vault
+        updated = self._reset_with_recovery(self.root)
+        if updated is None:
+            return
+        # A backup compares the session's header with the one on disk.
+        if not session.closed:
+            session.header = dict(updated.header)
+        updated.close()
+        self._show_reset_done()
+
+    def reset_selected_usb(self):
+        """Reset from the login screen, then open the vault."""
+        drive = self.selected_usb
+        if drive is None or len(drive.vaults) != 1:
+            self._refresh_usb()
+            return
+        vault = self._reset_with_recovery(drive.vaults[0])
+        if vault is None:
+            return
+        if self.vault is not None:
+            # Trusted-laptop unlock opened a session while the dialogs were showing.
+            if not self.vault.closed and self.vault.cid == vault.cid:
+                self.vault.header = dict(vault.header)
+            vault.close()
+        else:
+            self.vault, self.root, self.guard = vault, vault.root, vault.guard
+            self._show_open()
+        self._show_reset_done()
+
     def change_passphrase(self):
         current = self._password("Current passphrase")
         if current is None:
             return
-        new = self._password("New passphrase (10–16 characters)")
+        new = self._new_passphrase()
         if new is None:
-            return
-        confirmation = self._password("Confirm new passphrase")
-        if confirmation is None:
-            return
-        if new != confirmation:
-            self._error(ContainerError("Passphrases do not match"))
             return
         try:
             self.vault.change_password(current, new)

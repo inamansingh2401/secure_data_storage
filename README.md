@@ -19,6 +19,8 @@ Version 0.1.4 connects more of the desktop controls to the encrypted backend: re
 
 Version 0.1.5 checks the copied credential header before publishing a backup, creates new vault folders exclusively, and locks an open session when its `chunks` directory is replaced or becomes a reparse point. These checks reduce filesystem redirection risk; path-based file operations still need a Windows handle-based race review. The current-user uninstall credential gate does not cover a different administrator account used for UAC elevation. This remains a release gate. The code review report for 0.1.4 is kept separately in the Codex Security workspace; the four findings there describe the pre-fix revision.
 
+Not yet in a published installer: a forgotten passphrase can be reset with the recovery key, from **Forgot Passphrase?** on the unlock screen, **Settings → Reset Forgotten Passphrase**, or the `reset-password` command. Files, the recovery key, and the trusted laptop are unchanged. Backups and copies made before the reset still use the old passphrase, so restoring them still needs it.
+
 Install with Python 3.11 or newer:
 
 ```powershell
@@ -35,6 +37,7 @@ Prototype commands (each asks for the password without echoing it):
 .\.venv\Scripts\python.exe -m secure_pendrive.cli list .\demo.spv
 .\.venv\Scripts\python.exe -m secure_pendrive.cli export .\demo.spv example.txt .\restored.txt
 .\.venv\Scripts\python.exe -m secure_pendrive.cli change-password .\demo.spv
+.\.venv\Scripts\python.exe -m secure_pendrive.cli reset-password .\demo.spv
 .\.venv\Scripts\python.exe -m secure_pendrive.cli regenerate-recovery .\demo.spv
 .\.venv\Scripts\python.exe -m secure_pendrive.cli mkdir .\demo.spv docs
 .\.venv\Scripts\python.exe -m secure_pendrive.cli rename .\demo.spv example.txt docs/example.txt
