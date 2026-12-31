@@ -7,7 +7,7 @@ The current code is an **experimental storage prototype with a Safe Vault deskto
 
 ## Download the Windows prototype
 
-[Download Safe Vault Prototype installer (.exe)](https://github.com/inamansingh2401/secure_data_storage/raw/refs/heads/main/downloads/SafeVaultPrototype-Setup-0.1.5.exe) · [SHA-256 checksum](downloads/SafeVaultPrototype-Setup-0.1.5.exe.sha256)
+[Download Safe Vault Prototype installer (.exe)](https://github.com/inamansingh2401/secure_data_storage/raw/refs/heads/main/downloads/SafeVaultPrototype-Setup-0.1.6.exe) · [SHA-256 checksum](downloads/SafeVaultPrototype-Setup-0.1.6.exe.sha256)
 
 This unsigned development installer contains the desktop application and Windows device service. Windows may show a security warning. Keep antivirus and Windows Defender enabled while testing, and use only a disposable vault until the project has been security-reviewed. The installer requires administrator permission; the newest package has passed build and frozen executable checks, but installation of this exact build has not yet been verified on a machine.
 
@@ -19,7 +19,7 @@ Version 0.1.4 connects more of the desktop controls to the encrypted backend: re
 
 Version 0.1.5 checks the copied credential header before publishing a backup, creates new vault folders exclusively, and locks an open session when its `chunks` directory is replaced or becomes a reparse point. These checks reduce filesystem redirection risk; path-based file operations still need a Windows handle-based race review. The current-user uninstall credential gate does not cover a different administrator account used for UAC elevation. This remains a release gate. The code review report for 0.1.4 is kept separately in the Codex Security workspace; the four findings there describe the pre-fix revision.
 
-Unreleased source changes (not in the 0.1.5 installer): the recovery key can export files and set a new passphrase after a forgotten one (`reset-password` in the CLI), while backups and copies made before the reset still need the old passphrase; a manual or inactivity lock on a trusted laptop needs a credential or a USB reconnect to reopen; a damaged index copy is reported instead of silently showing older files; new vaults authenticate their full header; Recycle Bin files can be permanently deleted to free drive space, although earlier backups still contain them; long file operations run in the background with progress and Cancel; and the desktop interface was reworked. Passphrases over 16 characters cannot be entered in 0.1.5 or earlier.
+Version 0.1.6: the recovery key can export files and set a new passphrase after a forgotten one (`reset-password` in the CLI), while backups and copies made before the reset still need the old passphrase; a manual or inactivity lock on a trusted laptop needs a credential or a USB reconnect to reopen; a damaged index copy is reported instead of silently showing older files; new vaults authenticate their full header; Recycle Bin files can be permanently deleted to free drive space, although earlier backups still contain them; long file operations run in the background with progress and Cancel; and the desktop interface was reworked. Passphrases over 16 characters cannot be entered in 0.1.5 or earlier.
 
 Install with Python 3.11 or newer:
 
