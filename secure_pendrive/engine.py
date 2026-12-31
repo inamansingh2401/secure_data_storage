@@ -325,7 +325,7 @@ class Container:
         except ContainerError:
             raise
         except Exception as exc:
-            raise ContainerError("Cannot unlock or container is damaged") from exc
+            raise ContainerError("Wrong passphrase or recovery key, or the vault is damaged") from exc
 
     @classmethod
     def _unlock_registered_host(cls, root: str | Path) -> "Container":

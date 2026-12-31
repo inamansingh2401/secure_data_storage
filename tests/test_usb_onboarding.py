@@ -65,7 +65,7 @@ def test_usb_setup_then_login(tmp_path, monkeypatch):
         window.signup_password.setText("correct horse")
         window.signup_confirm.setText("correct horse")
         assert not window.signup_trust.isChecked()
-        click("Sign Up & Create Vault")
+        click("Create Vault")
         assert not registered
         assert window.vault.display_name() == "Naman"
         assert window.vault.profile()["vault_name"] == "My Space"
@@ -80,7 +80,7 @@ def test_usb_setup_then_login(tmp_path, monkeypatch):
         window.lock()
         assert window.auth_pages.currentIndex() == 1
         next(button for button in window.shell.findChildren(QPushButton)
-             if button.text().startswith("▣  Device Binding")).click()
+             if button.text().strip() == "Unlock with This Trusted Laptop").click()
         assert window.vault is None
         window.login_password.setText("wrong passphrase")
         click("Unlock")
@@ -109,7 +109,7 @@ def test_existing_vault_picker_stays_on_selected_usb(tmp_path, monkeypatch):
     drive.mkdir()
     (drive / "SafeVault").mkdir()
     (drive / "SafeVault" / "unrelated.txt").write_text("keep")
-    vault, _ = Container.create(drive / "archive" / "vault", "correct horse")
+    vault, recovery = Container.create(drive / "archive" / "vault", "correct horse")
     vault.close()
     monkeypatch.setattr(desktop, "removable_drives", lambda: (drive,))
     chosen = [tmp_path / "elsewhere"]
@@ -118,8 +118,8 @@ def test_existing_vault_picker_stays_on_selected_usb(tmp_path, monkeypatch):
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
     app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
     window = desktop.VaultWindow()
-    monkeypatch.setattr(window, "_password", lambda _title: "correct horse")
     try:
         assert window.auth_pages.currentIndex() == 3
         def choose_vault():
@@ -128,9 +128,22 @@ def test_existing_vault_picker_stays_on_selected_usb(tmp_path, monkeypatch):
         choose_vault()
         assert window.vault is None
         assert "selected USB" in warnings[-1]
+        chosen[0] = drive / "SafeVault"
+        choose_vault()
+        assert "not a Safe Vault" in warnings[-1]
         chosen[0] = drive / "archive" / "vault"
         choose_vault()
+        window._refresh_usb()  # the periodic poll keeps the hand-picked vault
+        assert window.auth_pages.currentIndex() == 1
+        window._rescan_usb()
+        assert window.auth_pages.currentIndex() == 3
+        choose_vault()
+        # A forgotten passphrase must not strand a vault opened by hand.
+        window.login_recovery_mode.click()
+        window.login_password.setText(recovery)
+        window.unlock_selected_usb()
         assert window.vault is not None
+        assert window.opened_with_recovery
         assert window.root == chosen[0]
         assert (drive / "SafeVault" / "unrelated.txt").read_text() == "keep"
     finally:

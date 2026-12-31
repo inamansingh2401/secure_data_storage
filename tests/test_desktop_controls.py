@@ -26,7 +26,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(backup_parent))
 
     def dialog_answer(_parent, title, _label, **_kwargs):
-        return ("notes.txt" if title == "Container path" else "docs", True)
+        return ("notes.txt" if title == "Import file" else "docs", True)
 
     monkeypatch.setattr(QInputDialog, "getText", dialog_answer)
     app = QApplication.instance() or QApplication([])
@@ -172,7 +172,7 @@ def test_trusted_device_button_opens_matching_vault(tmp_path, monkeypatch):
     window.service_events.available = True
     try:
         button = next(button for button in window.shell.findChildren(QPushButton)
-                      if button.text().startswith("▣  Device Binding"))
+                      if button.text().strip() == "Unlock with This Trusted Laptop")
         button.click()
         assert window.vault is not None
         assert window.auto_unlocked

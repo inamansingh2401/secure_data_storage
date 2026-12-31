@@ -70,7 +70,7 @@ UI tests run only on Windows. On Linux they skip, and `test_host_binding.py::tes
 
 ### Fixed after `ff8ef36`
 - F1. **Recovery key could not get files back.** A recovery session can now export and set a new passphrase (`Container.reset_password`, CLI `reset-password`). Backup restore and host registration still need both credentials.
-- F2. **Lock was bypassed on a trusted laptop.** A manual or idle lock writes a marker (`lock_state.py`); the Device Binding button then needs a credential. Reconnecting the USB still auto-unlocks by design, and closing the app is not marked.
+- F2. **Lock was bypassed on a trusted laptop.** A manual or idle lock writes a marker (`lock_state.py`); the "Unlock with This Trusted Laptop" button then needs a credential. Reconnecting the USB still auto-unlocks by design, and closing the app is not marked.
 - F3. **Setup trusted every laptop.** Now an opt-in checkbox, off by default.
 - F4. **Silent rollback.** `Container.index_damaged` is set when a slot is unreadable; the UI and CLI warn. Still open: a slot file that was *deleted* or replaced with an older valid copy is not detected (a restored backup legitimately has one slot).
 - F5. **Weak passphrases.** 10-64 characters, and `check_new_password` refuses predictable ones when setting (never when unlocking). Offline guessing on a copied vault still has no limit, and there is no attempt lockout.
@@ -101,5 +101,8 @@ Zero nonces with per-use keys, chunk AAD binding (order, count, size), atomic wr
 - Show/hide passphrase, Lock button in the sidebar, Ctrl+L, recovery key needs an "I have saved this" tick.
 - Bugs fixed: crash if the vault locks behind an open dialog; uncaught disk errors; second backup to the same folder failing; drive list closing every 2 seconds.
 - Removed unreachable `create_container` and `recover_selected_usb`. Tests: `tests/test_desktop_ui.py`.
+
+- Picking a vault folder by hand (several vaults, or one the scan missed) now leads to the normal unlock page, so the recovery key works there too. `_chosen_vault` holds the pick until lock or "Refresh drives".
+- The unlock page fits the minimum window; optional profile fields in setup are collapsed; weak passphrases are refused before the confirmation prompt; a long vault path wraps in Settings.
 
 UI rules: colours and styles belong in `dashboard_ui.STYLE`; call `_open_vault()` after any dialog; wrap slow work in `_busy()`; tests find buttons by their exact text.

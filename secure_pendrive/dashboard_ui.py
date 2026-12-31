@@ -42,6 +42,7 @@ QFrame#card { border: 1px solid #34435d; border-radius: 18px; background: qlinea
 QFrame#authCard { border: 1px solid #26364c; border-radius: 14px; background: #0d1622; }
 QRadioButton#authChoice { border: 1px solid #26364c; border-radius: 12px; background: #101a29; padding: 12px; font-size: 14px; spacing: 10px; }
 QRadioButton#authChoice:hover, QRadioButton#authChoice:focus { border-color: #328efa; }
+QCheckBox { font-size: 14px; spacing: 9px; }
 QRadioButton::indicator, QCheckBox::indicator { width: 14px; height: 14px; border: 2px solid #5b6d8d; background: #0d1622; }
 QRadioButton::indicator { border-radius: 9px; }
 QCheckBox::indicator { border-radius: 4px; }
@@ -181,6 +182,9 @@ def make_icon(kind: str, size: int = 32, color: str = MUTED) -> QIcon:
         painter.drawRoundedRect(13, 17, 22, 26, 3, 3)
         painter.drawRect(18, 7, 12, 10)
         painter.drawEllipse(22, 27, 4, 4)
+    elif kind == "laptop":
+        painter.drawRoundedRect(10, 10, 28, 20, 3, 3)
+        painter.drawLine(5, 37, 43, 37)
     elif kind == "document":
         path = QPainterPath(); path.moveTo(10, 5); path.lineTo(30, 5)
         path.lineTo(39, 14); path.lineTo(39, 43); path.lineTo(10, 43)
@@ -485,14 +489,14 @@ class AuthShell(QWidget):
         host = QWidget()
         host.setObjectName("pageContent")
         row = QHBoxLayout(host)
-        row.setContentsMargins(20, 24, 20, 24)
+        row.setContentsMargins(20, 14, 20, 14)
         row.addStretch(1)
         panel = QFrame()
         panel.setObjectName("authCard")
         panel.setMinimumWidth(520)
         panel.setMaximumWidth(600)
         self.content = QVBoxLayout(panel)
-        self.content.setContentsMargins(44, 28, 44, 32)
+        self.content.setContentsMargins(44, 20, 44, 18)
         self.content.setSpacing(12)
         row.addWidget(panel, 4, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch(1)
@@ -622,6 +626,8 @@ def action_row(title: str, description: QLabel | str, button: QPushButton) -> QW
     words.addWidget(label(title, 15, bold=True))
     detail = label(description, 13, MUTED) if isinstance(description, str) else description
     detail.setWordWrap(True)
+    # A long path must wrap or clip, never push the button off the page.
+    detail.setMinimumWidth(1)
     words.addWidget(detail)
     cells.addLayout(words, 1)
     button.setMinimumWidth(210)

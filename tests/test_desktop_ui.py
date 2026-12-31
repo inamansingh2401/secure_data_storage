@@ -202,3 +202,39 @@ def test_damaged_index_warns_on_open(window, tmp_path):
     (window.root / f"slot{newest}.json").write_text("damaged")
     window._show_open()
     assert "damaged" in window.warnings[-1]
+
+
+def test_long_vault_path_keeps_settings_buttons_visible(window, tmp_path):
+    from PySide6.QtWidgets import QApplication, QScrollArea
+
+    from secure_pendrive.engine import Container
+
+    vault, _ = Container.create(tmp_path / ("long-folder-name-" * 5) / "SafeVault", "correct horse")
+    window.vault, window.root, window.guard = vault, vault.root, vault.guard
+    window.resize(window.minimumSize())
+    window._show_open()
+    window.shell.show_page("Settings")
+    window.show()
+    QApplication.processEvents()
+    page = window.shell.pages["Settings"]
+    assert isinstance(page, QScrollArea)
+    assert page.horizontalScrollBar().maximum() == 0
+
+
+def test_setup_refuses_weak_passphrase_before_confirming(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from secure_pendrive import desktop
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, body: warnings.append(body))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: pytest.fail("asked to create the vault"))
+    monkeypatch.setattr(desktop, "removable_drives", lambda: (tmp_path,))
+    window._refresh_usb()
+    window.signup_name.setText("Asha")
+    for weak in ("short", "password1234"):
+        window.signup_password.setText(weak)
+        window.signup_confirm.setText(weak)
+        window.setup_selected_usb()
+    assert "10" in warnings[0] and "less predictable" in warnings[1]
+    assert not (tmp_path / "SafeVault").exists()
