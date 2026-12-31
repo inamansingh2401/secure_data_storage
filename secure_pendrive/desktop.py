@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, QTimer, Qt
+from PySide6.QtCore import QEvent, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit,
@@ -19,11 +19,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .engine import Container, ContainerError, MAX_PASSWORD, MIN_PASSWORD, check_new_password
+from .engine import (Container, ContainerError, MAX_PASSWORD, MIN_PASSWORD, OperationCancelled,
+                     check_new_password)
 from .arrival import ArrivalCorrelation
 from .device_events import WindowsVolumeFilter
-from .dashboard_ui import (AuthShell, Dashboard, DETAIL_ROLE, DriveCombo, EdgeGrip, RED, STYLE,
-                           Shell, Shield, VaultList, action_row, card, content_page,
+from .dashboard_ui import (AuthShell, Dashboard, DETAIL_ROLE, DriveCombo, EdgeGrip, ProgressBox, RED,
+                           STYLE, Shell, Shield, VaultList, action_row, card, content_page,
                            format_size, label, make_icon, MUTED)
 from .host_binding import HostBindingStore, binding_for, removable_volume_guid
 from .lock_state import LockMarkers
@@ -32,7 +33,40 @@ from .service_ipc import ServiceEventServer, running_service_pid
 from .usb_discovery import DriveVault, inspect_drive, removable_drives
 
 
+class _Job(QThread):
+    """Run one storage operation off the UI thread."""
+
+    progressed = Signal(int)
+
+    def __init__(self, work, vault: Container | None):
+        super().__init__()
+        self.work, self.vault = work, vault
+        self.result = self.error = None
+        self.cancelled = False
+        self._percent = -1
+
+    def run(self):
+        try:
+            self.result = self.work(self._report)
+        except BaseException as exc:  # Re-raised on the UI thread by _run().
+            self.error = exc
+
+    def _report(self, done: int, total: int):
+        if self.cancelled:
+            raise OperationCancelled("Cancelled")
+        if self.vault is not None and self.vault.closed:
+            raise ContainerError("Session is locked")
+        percent = min(100, done * 100 // total) if total else 100
+        if percent != self._percent:
+            self._percent = percent
+            self.progressed.emit(percent)
+
+    def cancel(self):
+        self.cancelled = True
+
+
 class VaultWindow(QMainWindow):
+    LOCKED_EARLY = "The vault locked before this finished. Unlock it and try again."
     INDEX_WARNING = ("One of this vault's two index copies is damaged. The most recent changes may be "
                      "missing. Check your files against a backup before you make changes.")
 
@@ -51,6 +85,7 @@ class VaultWindow(QMainWindow):
         self.root: Path | None = None
         self.guard: SessionGuard | None = None
         self.opened_with_recovery = False
+        self._job: _Job | None = None
         self.lock_markers = LockMarkers()
         self.auto_unlocked = False
         self.auto_service_pid: int | None = None
@@ -75,7 +110,7 @@ class VaultWindow(QMainWindow):
         self.usb_timer.start()
 
     def eventFilter(self, obj, event):
-        if self.vault and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+        if self.vault and self._job is None and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             self.timer.start()
         return super().eventFilter(obj, event)
 
@@ -94,7 +129,7 @@ class VaultWindow(QMainWindow):
     def _open_vault(self) -> Container:
         """Return the open vault; it can lock while a dialog is waiting for input."""
         if self.vault is None:
-            raise ContainerError("The vault locked before this finished. Unlock it and try again.")
+            raise ContainerError(self.LOCKED_EARLY)
         return self.vault
 
     @contextmanager
@@ -104,6 +139,39 @@ class VaultWindow(QMainWindow):
             yield
         finally:
             QApplication.restoreOverrideCursor()
+
+    def _run(self, title: str, work, vault: Container | None):
+        """Run work(progress) in the background behind a progress window.
+
+        Returns its result or raises its error. Pass the vault it uses, so that
+        locking stops the work. The window stays responsive, so USB removal is
+        still handled at once.
+        """
+        if self._job is not None:
+            raise ContainerError("Another operation is still running")
+        job = self._job = _Job(work, vault)
+        box = ProgressBox(self, title, job.cancel)
+        job.progressed.connect(box.set_percent)
+        job.finished.connect(box.accept)
+        idle_lock = self.timer.isActive()
+        self.timer.stop()  # Working is not idling; the countdown restarts afterwards.
+        try:
+            job.start()
+            # Most small files finish within this time, so no window flashes up.
+            if not job.wait(200):
+                box.exec()
+                job.wait()
+        finally:
+            self._job = None
+            box.deleteLater()
+            if idle_lock and self.vault is not None:
+                self.timer.start()
+        if job.error is not None:
+            if (vault is not None and vault.closed and isinstance(job.error, (ContainerError, OSError)) and
+                    not isinstance(job.error, OperationCancelled)):
+                raise ContainerError(self.LOCKED_EARLY) from job.error
+            raise job.error
+        return job.result
 
     def _password(self, title: str) -> str | None:
         value, ok = QInputDialog.getText(self, "Safe Vault", title, QLineEdit.EchoMode.Password)
@@ -126,6 +194,8 @@ class VaultWindow(QMainWindow):
         box.exec()
 
     def _error(self, exc: Exception):
+        if isinstance(exc, OperationCancelled):
+            return  # The user asked for this; nothing was changed.
         QMessageBox.warning(self, "Safe Vault", str(exc))
 
     def _show_locked(self):
@@ -964,8 +1034,8 @@ class VaultWindow(QMainWindow):
             if ok:
                 try:
                     vault = self._open_vault()
-                    with self._busy():
-                        vault.import_file(source, name)
+                    self._run(f"Importing {Path(source).name}",
+                              lambda progress: vault.import_file(source, name, progress), vault)
                     self._refresh()
                 except (ContainerError, OSError) as exc:
                     self._error(exc)
@@ -982,21 +1052,23 @@ class VaultWindow(QMainWindow):
                       self._password("Confirm export with your current passphrase"))
         if credential is None:
             return
-        checked = None
         try:
             vault = self._open_vault()
-            with self._busy():
+
+            def work(progress):
                 checked = (Container.unlock(vault.root, recovery=credential) if by_recovery else
                            Container.unlock(vault.root, password=credential))
-                if not hmac.compare_digest(checked.mek, vault.mek):
-                    raise ContainerError("This credential does not match the open vault")
-                vault.read_file(name, destination)
+                try:
+                    if not hmac.compare_digest(checked.mek, vault.mek):
+                        raise ContainerError("This credential does not match the open vault")
+                finally:
+                    checked.close()
+                vault.read_file(name, destination, progress)
+
+            self._run(f"Exporting {Path(name).name}", work, vault)
             QMessageBox.information(self, "Safe Vault", "Export completed")
         except (ContainerError, OSError) as exc:
             self._error(exc)
-        finally:
-            if checked is not None:
-                checked.close()
 
     def new_folder(self):
         name, ok = QInputDialog.getText(self, "New folder", "Folder path:")
@@ -1099,8 +1171,8 @@ class VaultWindow(QMainWindow):
                 path = Path(destination) / (vault.root.name + ".backup")
                 if path.exists():
                     path = path.with_name(path.name + datetime.now().strftime("-%Y%m%d-%H%M%S"))
-                with self._busy():
-                    vault.create_backup(path)
+                self._run("Creating a verified backup",
+                          lambda progress: vault.create_backup(path, progress), vault)
                 self._last_backup_status = "Today, " + datetime.now().strftime("%I:%M %p").lstrip("0")
                 self._refresh()
                 QMessageBox.information(self, "Safe Vault", f"Verified backup created at {path}")
@@ -1110,8 +1182,7 @@ class VaultWindow(QMainWindow):
     def verify_vault(self):
         try:
             vault = self._open_vault()
-            with self._busy():
-                vault.verify()
+            self._run("Checking every stored file", vault.verify, vault)
             if vault.index_damaged:
                 QMessageBox.warning(self, "Safe Vault", self.INDEX_WARNING)
                 return
@@ -1137,8 +1208,8 @@ class VaultWindow(QMainWindow):
         if recovery is None:
             return
         try:
-            with self._busy():
-                Container.restore_backup(backup, destination, password, recovery)
+            self._run("Restoring the backup", lambda progress: Container.restore_backup(
+                backup, destination, password, recovery, progress), None)
             QMessageBox.information(self, "Safe Vault", f"Verified backup restored to {destination}")
         except (ContainerError, OSError) as exc:
             self._error(exc)
@@ -1162,6 +1233,11 @@ class VaultWindow(QMainWindow):
         self._show_locked()
 
     def closeEvent(self, event):
+        if self._job is not None:
+            # Stop cleanly first; a thread must not outlive the window.
+            self._job.cancel()
+            event.ignore()
+            return
         self.timer.stop()
         self.device_timer.stop()
         self.usb_timer.stop()

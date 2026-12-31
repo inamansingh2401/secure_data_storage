@@ -42,6 +42,32 @@ class ContainerError(Exception):
     pass
 
 
+class OperationCancelled(ContainerError):
+    """Raised by a progress callback to stop a long operation cleanly."""
+
+
+class _Meter:
+    """Count processed bytes and pass (done, total) to an optional callback.
+
+    The callback may raise to stop the operation; nothing is published after that.
+    """
+
+    def __init__(self, report, total: int):
+        self.report, self.total, self.done = report, total, 0
+        self.add(0)
+
+    def add(self, count: int) -> None:
+        self.done += count
+        if self.report is not None:
+            self.report(self.done, self.total)
+
+
+def _all_versions(manifest: dict) -> list[dict]:
+    """Every stored version: current files, saved versions, and the Recycle Bin."""
+    records = [*manifest["files"].values(), *(item["file"] for item in manifest.get("trash", {}).values())]
+    return [version for record in records for version in (record["current"], *record.get("history", []))]
+
+
 def _writer(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -259,7 +285,8 @@ class Container:
     def _check_session(self) -> None:
         if self.closed:
             raise ContainerError("Session is locked")
-        if self.guard is not None and not self.guard.check():
+        guard = self.guard
+        if guard is not None and not guard.check():
             raise ContainerError("Container disconnected or changed; session locked")
 
     def watch_session(self) -> None:
@@ -271,10 +298,12 @@ class Container:
 
     def close(self) -> None:
         """Invalidate this session and release references to its key material."""
+        # Closed first: a worker thread that reads the key and then passes the
+        # session check is certain to hold the real key, never the blank one.
+        self.closed = True
         self.mek = bytes(32)
         self.header = {}
         self.guard = None
-        self.closed = True
 
     @classmethod
     def create(cls, root: str | Path, password: str) -> tuple["Container", str]:
@@ -401,11 +430,12 @@ class Container:
         return max(slots, key=lambda x: x["generation"])
 
     def _commit(self, manifest: dict) -> None:
+        mek = self.mek
         self._check_session()
         plain = _encode(manifest)
         if len(plain) > MAX_MANIFEST_BYTES:
             raise ContainerError("Container index exceeds size limit")
-        rec = {"generation": manifest["generation"], "envelope": _seal(self.mek, self.cid, "manifest", plain)}
+        rec = {"generation": manifest["generation"], "envelope": _seal(mek, self.cid, "manifest", plain)}
         _atomic(self.root / f"slot{manifest['generation'] % 2}.json", _encode(rec))
 
     def list_files(self) -> list[str]:
@@ -589,7 +619,7 @@ class Container:
         self._commit(manifest)
 
     @_writer
-    def import_file(self, source: str | Path, name: str | None = None) -> None:
+    def import_file(self, source: str | Path, name: str | None = None, progress=None) -> None:
         source = Path(source)
         name = _logical_path(name or source.name)
         manifest = self._manifest()
@@ -600,22 +630,33 @@ class Container:
         size = source.stat().st_size
         count = max(1, (size + CHUNK - 1) // CHUNK)
         chunks = []
-        with source.open("rb") as stream:
-            total = 0
-            for i in range(count):
-                self._check_session()
-                plain = stream.read(CHUNK)
-                expected = min(CHUNK, size - total)
-                if len(plain) != expected:
+        try:
+            meter = _Meter(progress, size)
+            with source.open("rb") as stream:
+                total = 0
+                for i in range(count):
+                    self._check_session()
+                    plain = stream.read(CHUNK)
+                    expected = min(CHUNK, size - total)
+                    if len(plain) != expected:
+                        raise ContainerError("Source changed during import")
+                    key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
+                    aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + len(plain).to_bytes(4, "big")
+                    chunk_name = version.hex() + f"-{i:016x}.bin"
+                    _atomic(self.root / "chunks" / chunk_name, AESGCM(key).encrypt(ZERO_NONCE, plain, aad))
+                    chunks.append(chunk_name)
+                    total += len(plain)
+                    meter.add(len(plain))
+                if stream.read(1) or total != size:
                     raise ContainerError("Source changed during import")
-                key = _derive(fek, self.cid, b"chunk", version + i.to_bytes(8, "big"))
-                aad = LABEL + self.cid + version + i.to_bytes(8, "big") + count.to_bytes(8, "big") + size.to_bytes(8, "big") + len(plain).to_bytes(4, "big")
-                chunk_name = version.hex() + f"-{i:016x}.bin"
-                _atomic(self.root / "chunks" / chunk_name, AESGCM(key).encrypt(ZERO_NONCE, plain, aad))
-                chunks.append(chunk_name)
-                total += len(plain)
-            if stream.read(1) or total != size:
-                raise ContainerError("Source changed during import")
+        except BaseException:
+            # No index refers to this version yet, so its chunks are only wasted space.
+            for chunk_name in chunks:
+                try:
+                    (self.root / "chunks" / chunk_name).unlink(missing_ok=True)
+                except OSError:
+                    break
+            raise
         old = manifest["files"].get(name)
         history = [] if old is None else old.get("history", []) + [old["current"]]
         entry = {"version": version.hex(), "size": size, "chunks": chunks,
@@ -624,7 +665,7 @@ class Container:
         manifest["generation"] += 1
         self._commit(manifest)
 
-    def read_file(self, name: str, destination: str | Path) -> None:
+    def read_file(self, name: str, destination: str | Path, progress=None) -> None:
         try:
             name = _logical_path(name)
             entry = self._manifest()["files"][name]["current"]
@@ -633,6 +674,7 @@ class Container:
             count = len(entry["chunks"])
             if count != max(1, (size + CHUNK - 1) // CHUNK):
                 raise ContainerError("Invalid chunk count")
+            meter = _Meter(progress, size)
             destination = Path(destination)
             if not destination.parent.is_dir():
                 raise ContainerError("The export folder does not exist")
@@ -656,6 +698,7 @@ class Container:
                         with _export_errors():
                             out.write(plain)
                         total += len(plain)
+                        meter.add(len(plain))
                     with _export_errors():
                         out.flush()
                         os.fsync(out.fileno())
@@ -671,7 +714,7 @@ class Container:
         except Exception as exc:
             raise ContainerError("File missing or damaged") from exc
 
-    def _verify_entry(self, entry: dict) -> None:
+    def _verify_entry(self, entry: dict, meter: _Meter) -> None:
         try:
             version, size = bytes.fromhex(entry["version"]), entry["size"]
             if len(version) != 16 or not isinstance(size, int) or size < 0:
@@ -692,21 +735,27 @@ class Container:
                 if len(plain) != expected:
                     raise ValueError()
                 total += len(plain)
+                meter.add(len(plain))
             if total != size:
                 raise ValueError()
+        except OperationCancelled:
+            raise
         except Exception as exc:
+            if self.closed:
+                raise ContainerError("Session is locked") from exc
             raise ContainerError("Stored file is damaged") from exc
 
-    def verify(self) -> None:
-        manifest = self._manifest()
-        entries = list(manifest["files"].values())
-        entries.extend(item["file"] for item in manifest.get("trash", {}).values())
-        for item in entries:
-            self._verify_entry(item["current"])
-            for version in item.get("history", []):
-                self._verify_entry(version)
+    def _stored_bytes(self) -> int:
+        return sum(version["size"] for version in _all_versions(self._manifest()))
 
-    def _copy_current_snapshot(self, staging: Path) -> None:
+    def verify(self, progress=None) -> None:
+        self._verify(_Meter(progress, self._stored_bytes()))
+
+    def _verify(self, meter: _Meter) -> None:
+        for version in _all_versions(self._manifest()):
+            self._verify_entry(version, meter)
+
+    def _copy_current_snapshot(self, staging: Path, meter: _Meter) -> None:
         manifest = self._manifest()
         staging.mkdir()
         (staging / "chunks").mkdir()
@@ -716,41 +765,41 @@ class Container:
         _atomic(staging / "header.json", copied_header)
         slot_name = f"slot{manifest['generation'] % 2}.json"
         _atomic(staging / slot_name, _bounded_bytes(self.root / slot_name, MAX_MANIFEST_BYTES * 2))
-        entries = list(manifest["files"].values())
-        entries.extend(item["file"] for item in manifest.get("trash", {}).values())
-        chunk_names = set()
-        for item in entries:
-            for version in [item["current"], *item.get("history", [])]:
-                chunk_names.update(version["chunks"])
+        chunk_names = {name for version in _all_versions(manifest) for name in version["chunks"]}
         for name in sorted(chunk_names):
             self._check_session()
             if not isinstance(name, str) or not name.endswith(".bin") or "/" in name or "\\" in name:
                 raise ContainerError("Invalid chunk reference")
-            _atomic(staging / "chunks" / name, _bounded_bytes(self.root / "chunks" / name, CHUNK + 16))
+            data = _bounded_bytes(self.root / "chunks" / name, CHUNK + 16)
+            _atomic(staging / "chunks" / name, data)
+            meter.add(max(0, len(data) - 16))
 
     @_writer
-    def create_backup(self, destination: str | Path) -> None:
+    def create_backup(self, destination: str | Path, progress=None) -> None:
         destination = Path(destination).resolve()
         root = self.root.resolve()
         if destination == root or root in destination.parents or destination in root.parents:
             raise ContainerError("Backup must be outside the container")
         if destination.exists():
             raise ContainerError("Backup destination already exists")
-        self.verify()
+        # Every byte is read three times: verify, copy, then verify the copy.
+        meter = _Meter(progress, 3 * self._stored_bytes())
+        self._verify(meter)
         staging = destination.with_name(destination.name + ".pending-" + secrets.token_hex(8))
         try:
-            self._copy_current_snapshot(staging)
+            self._copy_current_snapshot(staging, meter)
             if not hmac.compare_digest(_bounded_bytes(staging / "header.json", MAX_HEADER_BYTES),
                                        _encode(self.header)):
                 raise ContainerError("Backup header changed before verification")
-            Container(staging, self.cid, self.mek, self.header).verify()
+            Container(staging, self.cid, self.mek, self.header)._verify(meter)
             _replace_with_retry(staging, destination)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
 
     @staticmethod
-    def restore_backup(backup: str | Path, destination: str | Path, password: str, recovery: str) -> None:
+    def restore_backup(backup: str | Path, destination: str | Path, password: str, recovery: str,
+                       progress=None) -> None:
         backup, destination = Path(backup).resolve(), Path(destination).resolve()
         if destination.exists() or backup == destination or backup in destination.parents or destination in backup.parents:
             raise ContainerError("Restore destination must be a new separate directory")
@@ -761,10 +810,11 @@ class Container:
             recovery_view = Container.unlock(backup, recovery=recovery)
             if not hmac.compare_digest(password_view.mek, recovery_view.mek):
                 raise ContainerError("Credentials do not match this backup")
-            password_view.verify()
-            password_view._copy_current_snapshot(staging)
+            meter = _Meter(progress, 3 * password_view._stored_bytes())
+            password_view._verify(meter)
+            password_view._copy_current_snapshot(staging, meter)
             staged_view = Container.unlock(staging, password=password)
-            staged_view.verify()
+            staged_view._verify(meter)
             _replace_with_retry(staging, destination)
         finally:
             for view in (staged_view, recovery_view, password_view):

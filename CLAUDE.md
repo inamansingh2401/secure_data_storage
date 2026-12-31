@@ -78,8 +78,8 @@ UI tests run only on Windows. On Linux they skip, and `test_host_binding.py::tes
 - F10. **Export errors** now name the real cause, such as a full disk.
 
 ### Open: medium
-- F6. **Space is only partly reclaimed.** `delete_from_trash` permanently deletes Recycle Bin items: it rewrites both slots before unlinking chunks (keep that order) and refuses if `index_damaged`. Still open: no version pruning, and failed imports or an interrupted delete leave orphan chunks. *Reproduced (orphans).*
-- F7. **Long operations block the UI thread** (Argon2, import, export, verify, backup, restore). Large files show "Not Responding". A wait cursor was added; worker threads are still needed.
+- F6. **Space is only partly reclaimed.** `delete_from_trash` permanently deletes Recycle Bin items: it rewrites both slots before unlinking chunks (keep that order) and refuses if `index_damaged`. Still open: no version pruning, and an import or delete cut off by power loss or USB removal can leave orphan chunks (failed or cancelled imports now clean up). *Reproduced (orphans).*
+- F7. **Fixed for file work.** Import, export, verify, backup, and restore run in `_Job` (a `QThread`) through `VaultWindow._run(title, work, vault)`, with progress and Cancel. Engine methods take `progress(done, total)`, which may raise `OperationCancelled`. Unlocking and credential changes (Argon2, under a second) and permanent delete still run on the UI thread.
 - F9. **Fixed Argon2 parameters.** `unlock` rejects any others, so the cost cannot be raised without a format migration.
 - F11. **The host challenge adds little.** The same process creates, signs, and checks it; the real protection is DPAPI, so malware running as the user can open the vault.
 - F12. **No CI.** UI tests skip off Windows, so nothing checks them automatically.
@@ -105,4 +105,4 @@ Zero nonces with per-use keys, chunk AAD binding (order, count, size), atomic wr
 - Picking a vault folder by hand (several vaults, or one the scan missed) now leads to the normal unlock page, so the recovery key works there too. `_chosen_vault` holds the pick until lock or "Refresh drives".
 - The unlock page fits the minimum window; optional profile fields in setup are collapsed; weak passphrases are refused before the confirmation prompt; a long vault path wraps in Settings.
 
-UI rules: colours and styles belong in `dashboard_ui.STYLE`; call `_open_vault()` after any dialog; wrap slow work in `_busy()`; tests find buttons by their exact text.
+UI rules: colours and styles belong in `dashboard_ui.STYLE`; call `_open_vault()` after any dialog; run slow file work through `_run()` and short waits in `_busy()`; `Container.close()` can happen while a worker runs, so read `self.mek` before `_check_session()` when writing; tests find buttons by their exact text.

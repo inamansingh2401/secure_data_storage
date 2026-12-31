@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QRect, Qt, QSize, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QMessageBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QStyle, QStyledItemDelegate,
                                QStyleOptionButton, QVBoxLayout, QWidget)
@@ -231,6 +231,46 @@ class ElidedButton(QPushButton):
         self.initStyleOption(option)
         option.text = option.fontMetrics.elidedText(self.text(), Qt.TextElideMode.ElideMiddle, self.width() - 4)
         self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, QPainter(self), self)
+
+
+class ProgressBox(QDialog):
+    """Modal progress for one background job. Closing it asks the job to stop."""
+
+    def __init__(self, parent, title: str, on_cancel):
+        super().__init__(parent)
+        self.on_cancel = on_cancel
+        self.setWindowTitle("Safe Vault")
+        self.setModal(True)
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(12)
+        self.title = label(title, 15, bold=True)
+        self.title.setWordWrap(True)
+        layout.addWidget(self.title)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 100)
+        layout.addWidget(self.bar)
+        row = QHBoxLayout()
+        self.detail = label("Starting…", 13, MUTED)
+        row.addWidget(self.detail, 1)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.setAutoDefault(False)
+        self.cancel.clicked.connect(self.reject)
+        row.addWidget(self.cancel)
+        layout.addLayout(row)
+
+    def set_percent(self, percent: int):
+        self.bar.setValue(percent)
+        if self.cancel.isEnabled():
+            self.detail.setText("Finishing…" if percent >= 100 else f"{percent}%")
+
+    def reject(self):
+        # The window stays until the job has really stopped and cleaned up.
+        self.cancel.setEnabled(False)
+        self.detail.setText("Cancelling…")
+        self.on_cancel()
 
 
 class RowDelegate(QStyledItemDelegate):
