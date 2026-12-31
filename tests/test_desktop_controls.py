@@ -114,6 +114,7 @@ def test_dashboard_buttons_execute_storage_actions(tmp_path, monkeypatch):
         window.lock()
         assert window.auth_pages.currentIndex() == 1
         window.login_recovery_mode.click()
+        monkeypatch.setattr(window, "_password", lambda _title: None)
         window.login_password.setText(recovery)
         click("Unlock")
         assert window.vault is not None
@@ -147,6 +148,7 @@ def test_trusted_device_button_opens_matching_vault(tmp_path, monkeypatch):
     from secure_pendrive import desktop
     from secure_pendrive.engine import Container
 
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "profile"))
     vault, _ = Container.create(tmp_path / "SafeVault", "correct horse")
     cid = vault.cid.hex()
     vault.close()

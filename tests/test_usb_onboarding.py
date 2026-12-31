@@ -39,7 +39,8 @@ def test_usb_setup_then_login(tmp_path, monkeypatch):
         shown_recovery.append(value)
         original_informative(box, value)
     monkeypatch.setattr(QMessageBox, "setInformativeText", capture_recovery)
-    monkeypatch.setattr(Container, "register_host", lambda *args: {})
+    registered = []
+    monkeypatch.setattr(Container, "register_host", lambda *args: registered.append(True))
     monkeypatch.setattr(desktop, "binding_for", lambda *args: object())
     monkeypatch.setattr(desktop.HostBindingStore, "save", lambda *args: None)
     app = QApplication.instance() or QApplication([])
@@ -63,7 +64,9 @@ def test_usb_setup_then_login(tmp_path, monkeypatch):
         window.signup_email.setText("naman@example.com")
         window.signup_password.setText("correct horse")
         window.signup_confirm.setText("correct horse")
+        assert not window.signup_trust.isChecked()
         click("Sign Up & Create Vault")
+        assert not registered
         assert window.vault.display_name() == "Naman"
         assert window.vault.profile()["vault_name"] == "My Space"
         assert window.vault.profile()["email"] == "naman@example.com"
